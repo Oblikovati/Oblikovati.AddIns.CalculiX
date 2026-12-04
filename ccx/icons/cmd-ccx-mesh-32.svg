@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Generate Tetrahedral Mesh">
+  <title>Generate Tetrahedral Mesh</title>
+  <desc>Generate and inspect second-order tetrahedral finite-element mesh.</desc>
+  <g id="layer-body">
+    <polygon class="f-icon-body-top s-icon-body-stroke" points="16,5.5 26.5,10.7 16,15.9 5.5,10.7" fill="#D2D7E2" stroke="#181B22" stroke-width="1.2" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-front s-icon-body-stroke" points="5.5,10.7 16,15.9 16,27.4 5.5,22.2" fill="#9EA6B8" stroke="#181B22" stroke-width="1.2" stroke-linejoin="round"/>
+    <polygon class="f-icon-body-side s-icon-body-stroke" points="26.5,10.7 16,15.9 16,27.4 26.5,22.2" fill="#677084" stroke="#181B22" stroke-width="1.2" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M10.8,8.1 L21.2,13.3 M21.2,8.1 L10.8,13.3 M10.8,13.3 V24.8 M21.2,13.3 V24.8 M5.5,16.5 L16,21.7 L26.5,16.5 M5.5,10.7 L16,27.4 L26.5,10.7" fill="none" class="s-accent-brand" stroke="#8172FA" stroke-width="1.05" stroke-linejoin="round"/>
+  </g>
+</svg>

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" role="img" aria-label="Run Stress Study">
+  <title>Run Stress Study</title>
+  <desc>Mesh part, solve linear static / modal / thermal FEA in CalculiX, and display Von Mises field.</desc>
+  <g id="layer-body">
+    <polygon points="15,9 26,14.5 15,20 4,14.5" class="f-icon-body-top s-icon-body-stroke" fill="#D2D7E2" stroke="#181B22" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon points="4,14.5 15,20 15,28 4,22.5" class="f-icon-mod-front s-icon-mod-stroke" fill="#8172FA" stroke="#1D1840" stroke-width="1.15" stroke-linejoin="round"/>
+    <polygon points="26,14.5 15,20 15,28 26,22.5" class="f-icon-sel-front s-icon-sel-stroke" fill="#14B8A6" stroke="#0B2926" stroke-width="1.15" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-accent">
+    <path d="M15,3.2 V12.2 M12.4,9.5 L15,12.5 L17.6,9.5" class="s-icon-cutout" fill="none" stroke="#121317" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M15,3.2 V12.2 M12.4,9.5 L15,12.5 L17.6,9.5" class="s-icon-weld-fill" fill="none" stroke="#F43F5E" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  <g id="layer-badge">
+    <circle class="f-icon-cutout" cx="25.0" cy="25.0" r="5.8" fill="#121317"/>
+    <circle class="f-status-success" cx="25.0" cy="25.0" r="4.6" fill="#22C55E" stroke="#0B2E18" stroke-width="0.9"/>
+    <polygon points="23.6,22.7 27.4,25.0 23.6,27.3" fill="#FFFFFF"/>
+  </g>
+</svg>
