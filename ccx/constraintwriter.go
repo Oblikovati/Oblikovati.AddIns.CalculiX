@@ -71,6 +71,16 @@ type fixedWriter struct{ c *FixedConstraint }
 func (f fixedWriter) WriteSets(d *deckBuf) {
 	d.line("*NSET, NSET=%s", f.c.Name)
 	writeNodeSet(d, f.c.Nodes)
+	if tr := f.c.Transform; tr != nil {
+		kind := tr.Type
+		if kind == "" {
+			kind = "R"
+		}
+		d.line("*TRANSFORM, NSET=%s, TYPE=%s", f.c.Name, kind)
+		d.line("%.13g, %.13g, %.13g, %.13g, %.13g, %.13g",
+			tr.PointA[0], tr.PointA[1], tr.PointA[2],
+			tr.PointB[0], tr.PointB[1], tr.PointB[2])
+	}
 }
 
 func (f fixedWriter) WriteStep(d *deckBuf) {
@@ -85,16 +95,31 @@ type forceWriter struct{ c *ForceLoad }
 func (forceWriter) WriteSets(*deckBuf) {} // forces are written per node; no set needed
 
 func (f forceWriter) WriteStep(d *deckBuf) {
-	if len(f.c.Nodes) == 0 {
+	if len(f.c.Nodes) == 0 && len(f.c.NodeWeights) == 0 {
+		return
+	}
+	dir := unitDir(f.c.Dir)
+	d.line("*CLOAD")
+	if len(f.c.NodeWeights) > 0 {
+		for _, n := range sortedWeightKeys(f.c.NodeWeights) {
+			w := f.c.NodeWeights[n]
+			if w == 0 {
+				continue
+			}
+			writeNodalForce(d, n, f.c.TotalN*w, dir)
+		}
 		return
 	}
 	per := f.c.TotalN / float64(len(f.c.Nodes))
-	d.line("*CLOAD")
 	for _, n := range f.c.Nodes {
-		for dof := 1; dof <= 3; dof++ {
-			if comp := f.c.Dir[dof-1]; comp != 0 {
-				d.line("%d, %d, %.10g", n, dof, per*comp)
-			}
+		writeNodalForce(d, n, per, dir)
+	}
+}
+
+func writeNodalForce(d *deckBuf, node int, mag float64, dir [3]float64) {
+	for dof := 1; dof <= 3; dof++ {
+		if comp := dir[dof-1]; comp != 0 {
+			d.line("%d, %d, %.13g", node, dof, mag*comp)
 		}
 	}
 }

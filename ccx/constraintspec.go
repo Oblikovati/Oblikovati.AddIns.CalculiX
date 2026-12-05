@@ -34,15 +34,64 @@ type ConstraintSpec interface {
 // picked faces are bound, so a spec can turn its face refs into nodes/element-faces and append to
 // the model.
 type ResolveContext struct {
-	Model  *AnalysisModel
-	Mesh   *TetMesh
-	Groups *FaceGroups
+	Model      *AnalysisModel
+	Mesh       *TetMesh
+	Groups     *FaceGroups
+	NextElemID int // monotonically allocated element ID for generated SPRING1 elements (#60)
+}
+
+// allocElemIDs reserves count element IDs, initializing from maxElementID(Mesh)+1 on first use.
+func (rc *ResolveContext) allocElemIDs(count int) int {
+	if rc.NextElemID == 0 {
+		rc.NextElemID = maxElementID(rc.Mesh) + 1
+	}
+	first := rc.NextElemID
+	rc.NextElemID += count
+	return first
 }
 
 // resolveSpecs folds a list of constraint specs into the model in order.
 func resolveSpecs(specs []ConstraintSpec, rc *ResolveContext) {
 	for _, s := range specs {
 		s.Resolve(rc)
+	}
+}
+
+// constraintFaces collects all deduplicated host face reference keys referenced by specs (#62).
+func constraintFaces(specs []ConstraintSpec) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range specs {
+		for _, f := range specFaceRefs(s) {
+			if f != "" && !seen[f] {
+				seen[f] = true
+				out = append(out, f)
+			}
+		}
+	}
+	return out
+}
+
+func specFaceRefs(s ConstraintSpec) []string {
+	switch c := s.(type) {
+	case FixedSpec:
+		return c.Faces
+	case RollerSpec:
+		return c.Faces
+	case SymmetrySpec:
+		return c.Faces
+	case ElasticSupportSpec:
+		return c.Faces
+	case ForceSpec:
+		return c.Faces
+	case PressureSpec:
+		return c.Faces
+	case HydrostaticSpec:
+		return c.Faces
+	case DisplacementSpec:
+		return c.Faces
+	default:
+		return nil
 	}
 }
 

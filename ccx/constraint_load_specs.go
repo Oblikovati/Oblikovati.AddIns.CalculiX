@@ -14,7 +14,11 @@ func (ForceSpec) Kind() ConstraintKind { return KindForce }
 
 func (s ForceSpec) Resolve(rc *ResolveContext) {
 	rc.Model.Forces = append(rc.Model.Forces, ForceLoad{
-		Name: s.Name, Nodes: groupNodes(rc.Groups, s.Faces), Dir: s.Dir, TotalN: s.TotalN,
+		Name:        s.Name,
+		Nodes:       groupNodes(rc.Groups, s.Faces),
+		NodeWeights: faceNodeWeights(rc.Mesh, groupElemFaces(rc.Groups, s.Faces)),
+		Dir:         s.Dir,
+		TotalN:      s.TotalN,
 	})
 }
 

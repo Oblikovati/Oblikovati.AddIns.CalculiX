@@ -14,52 +14,56 @@ import (
 // if the bodies were one. Both surfaces are written as element-face (*SURFACE TYPE=ELEMENT)
 // surfaces; the slave is listed first, the master second (the CalculiX data-line order).
 type TieConstraint struct {
-	Name   string
-	Slave  []ElemFace
-	Master []ElemFace
+	Name              string
+	Slave             []ElemFace
+	Master            []ElemFace
+	PositionTolerance float64 // optional POSITION TOLERANCE=<tol> (mm); 0 ⇒ CalculiX auto (#64)
+	NoAdjust          bool    // emits ADJUST=NO when true (#64)
 }
 
 // interfaceMatch is one coincident pair of opposing body boundary faces — the geometric
 // result of interface detection, before it is turned into either a *TIE (bonded) or a
-// *CONTACT PAIR. Slave is the first group's element-faces, master the second's.
+// *CONTACT PAIR. Slave is the smaller/finer face's element-faces, master the larger's.
 type interfaceMatch struct {
+	BodyA  int
+	BodyB  int
 	Slave  []ElemFace
 	Master []ElemFace
 }
 
 // matchInterfaces finds touching interfaces in a merged multi-body mesh: pairs of per-body
-// boundary face groups (gmsh surface tags, offset per body in mergeTetMeshes) that are
-// geometrically coincident — same location, opposing outward normals — i.e. two bodies
-// touching along a shared face. A single-body mesh yields none. Both the bonded (*TIE) and the
-// contact path consume these matches, so the detection geometry lives in one place.
+// boundary face groups whose planes coincide (opposing normals, coplanar within tol) and
+// whose 3D bounding boxes overlap. Supports partial overlap and 1-to-many interfaces (#64).
 func matchInterfaces(mesh *TetMesh) []interfaceMatch {
 	faceIndex := faceElemIndex(mesh)
 	elemBody := elementBodyIndex(mesh)
 	tol := tieMatchTolerance(mesh)
-	// gmsh sometimes splits one flat face into several triangular patches; merge the coplanar
-	// patches of a body back into one face so an interface is matched whole, regardless of how
-	// either side was patched.
 	groups := mergeCoplanarGroups(tieGroups(mesh, faceIndex, elemBody), mesh, tol)
 
 	var matches []interfaceMatch
-	used := make([]bool, len(groups))
 	for i := range groups {
-		if used[i] {
-			continue
-		}
 		for j := i + 1; j < len(groups); j++ {
-			if used[j] || groups[i].body == groups[j].body || !coincidentFaces(groups[i], groups[j], tol) {
+			if groups[i].body == groups[j].body || !coincidentFaces(groups[i], groups[j], tol) {
 				continue
 			}
+			slave, master := orientSlaveMaster(groups[i], groups[j], faceIndex)
 			matches = append(matches, interfaceMatch{
-				Slave:  resolveElemFaces(groups[i].facets, faceIndex),
-				Master: resolveElemFaces(groups[j].facets, faceIndex),
+				BodyA:  groups[i].body,
+				BodyB:  groups[j].body,
+				Slave:  slave,
+				Master: master,
 			})
-			used[i], used[j] = true, true
-			break
 		}
 	}
 	return matches
+}
+
+func orientSlaveMaster(a, b tieGroup, faceIndex map[[3]int]ElemFace) ([]ElemFace, []ElemFace) {
+	// Put the smaller-area (or finer-meshed) face on the slave side per CalculiX guidance.
+	if b.area < a.area {
+		return resolveElemFaces(b.facets, faceIndex), resolveElemFaces(a.facets, faceIndex)
+	}
+	return resolveElemFaces(a.facets, faceIndex), resolveElemFaces(b.facets, faceIndex)
 }
 
 // detectTies turns each touching interface into a *TIE, so a bonded assembly transmits load
@@ -84,6 +88,8 @@ type tieGroup struct {
 	body     int
 	centroid [3]float64
 	normal   [3]float64
+	lo, hi   [3]float64
+	area     float64
 	facets   [][3]int
 }
 
@@ -127,14 +133,39 @@ func mergeCoplanarGroups(groups []tieGroup, mesh *TetMesh, tol float64) []tieGro
 				used[j] = true
 			}
 		}
+		lo, hi, area := facetsBoundsAndArea(facets, index)
 		merged = append(merged, tieGroup{
 			body:     groups[i].body,
 			centroid: facetsCentroid(facets, index),
 			normal:   groups[i].normal,
+			lo:       lo,
+			hi:       hi,
+			area:     area,
 			facets:   facets,
 		})
 	}
 	return merged
+}
+
+func facetsBoundsAndArea(facets [][3]int, index map[int]Node) ([3]float64, [3]float64, float64) {
+	var lo, hi [3]float64
+	area, first := 0.0, true
+	for _, tri := range facets {
+		a, b, c := index[tri[0]], index[tri[1]], index[tri[2]]
+		area += triArea3D(a, b, c)
+		for _, n := range [3]Node{a, b, c} {
+			p := [3]float64{n.X, n.Y, n.Z}
+			if first {
+				lo, hi, first = p, p, false
+				continue
+			}
+			for k := 0; k < 3; k++ {
+				lo[k] = math.Min(lo[k], p[k])
+				hi[k] = math.Max(hi[k], p[k])
+			}
+		}
+	}
+	return lo, hi, area
 }
 
 // samePlane reports whether two same-body face groups lie on one plane: their normals point
@@ -184,20 +215,34 @@ func elementBodyIndex(mesh *TetMesh) map[int]int {
 	return out
 }
 
-// coincidentFaces reports whether two face groups form a bonded interface: their outward
-// normals oppose (the two sides of a shared face) and their centroids sit at the same place.
-// Anti-parallel outer faces on opposite ends of the assembly fail the centroid test (they are
-// a body-length apart), so only genuinely touching faces match.
+// coincidentFaces reports whether two face groups form a touching interface: opposing
+// outward normals, coplanar planes within tol, and overlapping 3D bounding boxes (#64).
+// This handles both full-face and partial-overlap interfaces.
 func coincidentFaces(a, b tieGroup, tol float64) bool {
 	if dot(a.normal, b.normal) > -0.9 {
 		return false
 	}
-	return distance(a.centroid, b.centroid) < tol
+	planeDist := math.Abs(dot(a.normal, [3]float64{
+		b.centroid[0] - a.centroid[0],
+		b.centroid[1] - a.centroid[1],
+		b.centroid[2] - a.centroid[2],
+	}))
+	if planeDist >= tol {
+		return false
+	}
+	return boxesOverlap(a.lo, a.hi, b.lo, b.hi, tol)
 }
 
-// tieMatchTolerance is the centroid-coincidence tolerance for interface detection: a small
-// fraction of the mesh diagonal — far below any body's extent, so two touching faces (whose
-// centroids coincide) match while two distinct faces do not.
+func boxesOverlap(aLo, aHi, bLo, bHi [3]float64, tol float64) bool {
+	for k := 0; k < 3; k++ {
+		if aHi[k]+tol < bLo[k] || bHi[k]+tol < aLo[k] {
+			return false
+		}
+	}
+	return true
+}
+
+// tieMatchTolerance is the plane-coincidence tolerance for interface detection.
 func tieMatchTolerance(mesh *TetMesh) float64 {
 	lo, hi := meshBounds(mesh)
 	diag := math.Sqrt((hi[0]-lo[0])*(hi[0]-lo[0]) + (hi[1]-lo[1])*(hi[1]-lo[1]) + (hi[2]-lo[2])*(hi[2]-lo[2]))
@@ -205,15 +250,25 @@ func tieMatchTolerance(mesh *TetMesh) float64 {
 }
 
 // writeTies emits the *SURFACE pair and *TIE card for each bonded interface, before the
-// *STEP (a *TIE is model-level). POSITION TOLERANCE is left to the CalculiX default (auto),
-// which captures the coincident slave nodes onto the master faces.
+// *STEP, including optional POSITION TOLERANCE and ADJUST=NO (#64).
 func writeTies(d *deckBuf, ties []TieConstraint) {
 	for _, t := range ties {
 		writeFaceSurface(d, t.Name+"_S", t.Slave)
 		writeFaceSurface(d, t.Name+"_M", t.Master)
-		d.line("*TIE, NAME=%s", t.Name)
+		d.line("%s", tieHeaderLine(t))
 		d.line("%s_S, %s_M", t.Name, t.Name)
 	}
+}
+
+func tieHeaderLine(t TieConstraint) string {
+	line := "*TIE, NAME=" + t.Name
+	if t.PositionTolerance > 0 {
+		line += fmt.Sprintf(", POSITION TOLERANCE=%.13g", t.PositionTolerance)
+	}
+	if t.NoAdjust {
+		line += ", ADJUST=NO"
+	}
+	return line
 }
 
 // writeFaceSurface writes a TYPE=ELEMENT surface as one "element, Sn" line per element-face.
