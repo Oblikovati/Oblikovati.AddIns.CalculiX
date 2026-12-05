@@ -29,10 +29,11 @@ var (
 	idC  = C.CString(addInID)
 	manC = C.CString(manifestJSON)
 
-	mu       sync.Mutex    // guards the host callbacks and the engine
-	hostCall C.ObkHostCall // host RPC entry (set on Activate)
-	hostFree C.ObkHostFree // frees host-owned response buffers
-	engine   *ccx.Engine   // active FEA engine, nil when inactive
+	mu       sync.Mutex     // guards the host callbacks and the engine
+	rpcWG    sync.WaitGroup // tracks in-flight C.host_call invocations so Deactivate drains them (#59)
+	hostCall C.ObkHostCall  // host RPC entry (set on Activate)
+	hostFree C.ObkHostFree  // frees host-owned response buffers
+	engine   *ccx.Engine    // active FEA engine, nil when inactive
 )
 
 //export ObkAddInId
@@ -63,18 +64,24 @@ func ObkAddInActivate(call C.ObkHostCall, freeFn C.ObkHostFree) C.int {
 	engine = eng
 	// Register the study command OFF the session goroutine: Activate runs on the host's session
 	// goroutine before the frame loop starts, and a host call there blocks until the loop drains
-	// the dispatcher — so registering inline would deadlock the head (same pattern as the FEMM
-	// bridge + MCP bridge). The running frame loop drains this goroutine's host calls.
-	go func() { _ = eng.Setup() }()
+	// the dispatcher — so registering inline would deadlock the head.
+	eng.StartSetup()
 	return C.OBK_OK
 }
 
 //export ObkAddInDeactivate
 func ObkAddInDeactivate() C.int {
 	mu.Lock()
-	defer mu.Unlock()
+	eng := engine
 	engine = nil
+	mu.Unlock()
+	if eng != nil {
+		eng.Shutdown()
+	}
+	mu.Lock()
 	hostCall, hostFree = nil, nil
+	mu.Unlock()
+	rpcWG.Wait()
 	return C.OBK_OK
 }
 

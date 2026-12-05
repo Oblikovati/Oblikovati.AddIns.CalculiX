@@ -34,14 +34,14 @@ func dispMagnitude(res *ResultField) map[int]float64 {
 }
 
 // peak returns the maximum value of a per-node scalar field (0 for an empty field).
+// Initialized from the first entry so all-negative compressive fields report their true
+// maximum instead of being clamped to 0 (#57).
 func peak(field map[int]float64) float64 {
-	max := 0.0
-	for _, v := range field {
-		if v > max {
-			max = v
-		}
+	if len(field) == 0 {
+		return 0
 	}
-	return max
+	_, hi := minMaxField(field)
+	return hi
 }
 
 // minMaxField returns the minimum and maximum values of a per-node scalar field.

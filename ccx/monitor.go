@@ -110,6 +110,15 @@ func trimLogLines(lines []wire.LogLineSpec, capLines int) []wire.LogLineSpec {
 	return append([]wire.LogLineSpec(nil), lines[len(lines)-capLines:]...)
 }
 
+// streamCcxLine appends a single live solver output line to the Solver Monitor (#58).
+func (e *Engine) streamCcxLine(raw string) {
+	line := strings.TrimSpace(raw)
+	if line == "" {
+		return
+	}
+	e.appendMonitorLog(false, wire.LogLineSpec{Text: line, Severity: severityForSolverLine(line)})
+}
+
 // streamCcxOutput parses CalculiX stdout/stderr lines and appends them to the Solver Monitor.
 func (e *Engine) streamCcxOutput(output string) {
 	var specs []wire.LogLineSpec

@@ -9,6 +9,7 @@
 package ccx
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"sync"
@@ -30,7 +31,11 @@ type Engine struct {
 	host HostCaller
 	api  *client.Client
 
-	mu              sync.Mutex         // guards analysis, UI state, and running flag
+	mu              sync.Mutex         // guards analysis, UI state, closed, and running flag
+	ctx             context.Context    // cancelled on Shutdown to terminate active solver/mesher runs (#59)
+	cancel          context.CancelFunc // cancels ctx
+	wg              sync.WaitGroup     // tracks background goroutines so Shutdown drains them (#59)
+	closed          bool               // true once Shutdown has been called
 	analysis        *femmodel.Analysis // tree-owned source of truth (Solver/Mesh/Material/Result/Constraints)
 	builderKind     ConstraintKind     // constraint type the Study Inspector builder adds next
 	scopedFaces     []string           // raw face keys scoped via PanelReferenceList
@@ -45,13 +50,75 @@ type Engine struct {
 //
 //	eng := NewEngine(caller)
 func NewEngine(host HostCaller) *Engine {
+	ctx, cancel := context.WithCancel(context.Background())
 	return &Engine{
 		host:          host,
 		api:           client.New(host),
+		ctx:           ctx,
+		cancel:        cancel,
 		analysis:      femmodel.NewDefaultAnalysis(),
 		treeState:     defaultTreeState(),
 		monitorStatus: "Ready",
 	}
+}
+
+// StartSetup launches Setup on a tracked background goroutine so Shutdown waits for it (#59).
+func (e *Engine) StartSetup() {
+	e.goRun(func() { _ = e.Setup() })
+}
+
+// Shutdown cancels in-flight solver/mesher subprocesses, removes host graphics overlays and
+// legend while the host RPC channel is still open, and waits for tracked goroutines to finish (#59).
+func (e *Engine) Shutdown() {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.closed = true
+	cancel := e.cancel
+	hasHost := e.host != nil
+	e.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	e.wg.Wait()
+	if hasHost {
+		e.clearOverlays()
+	}
+}
+
+func (e *Engine) clearOverlays() {
+	for _, id := range []string{resultClientID, supportsClientID, loadsClientID, potentialClientID, meshPreviewClientID} {
+		_ = e.api.Graphics().Delete(id)
+	}
+	_, _ = e.api.Graphics().DeleteLegend(ResultLegendID)
+}
+
+func (e *Engine) context() context.Context {
+	e.mu.Lock()
+	ctx := e.ctx
+	e.mu.Unlock()
+	if ctx == nil {
+		return context.Background()
+	}
+	return ctx
+}
+
+// goRun spawns fn on a WaitGroup-tracked goroutine unless the engine has already shut down.
+func (e *Engine) goRun(fn func()) {
+	e.mu.Lock()
+	if e.closed {
+		e.mu.Unlock()
+		return
+	}
+	e.wg.Add(1)
+	e.mu.Unlock()
+	go func() {
+		defer e.wg.Done()
+		fn()
+	}()
 }
 
 // study snapshots the study model under lock and projects it to the flat StudySettings the
@@ -104,11 +171,11 @@ func (e *Engine) dispatchStudyOrConstraintCmd(cmd string) bool {
 	case RunStudyCommandID:
 		e.launchStudy()
 	case PreviewMeshCommandID:
-		go e.previewMeshAndReport()
+		e.goRun(e.previewMeshAndReport)
 	case AddConstraintCommandID:
-		go e.addConstraintFromSelection()
+		e.goRun(e.addConstraintFromSelection)
 	case ClearConstraintsCommandID:
-		go e.clearConstraints()
+		e.goRun(e.clearConstraints)
 	default:
 		return false
 	}
@@ -118,13 +185,13 @@ func (e *Engine) dispatchStudyOrConstraintCmd(cmd string) bool {
 func (e *Engine) dispatchWindowOrExitCmd(cmd string) {
 	switch cmd {
 	case ShowPanelCommandID:
-		go func() { _, _ = e.ShowPanel() }()
+		e.goRun(func() { _, _ = e.ShowPanel() })
 	case ShowTreeCommandID:
-		go func() { _, _ = e.ShowAnalysisTree() }()
+		e.goRun(func() { _, _ = e.ShowAnalysisTree() })
 	case ShowMonitorCommandID:
-		go func() { _, _ = e.ShowSolverMonitor() }()
+		e.goRun(func() { _, _ = e.ShowSolverMonitor() })
 	case FinishFEACommandID:
-		go func() { _, _ = e.ExitEnvironment() }()
+		e.goRun(func() { _, _ = e.ExitEnvironment() })
 	}
 }
 
@@ -141,7 +208,7 @@ func (e *Engine) onPanelValueChanged(ev []byte) {
 	}
 	e.applyPanelEdit(p.ControlId, p.Value)
 	if e.host != nil {
-		go e.syncAfterPanelEdit()
+		e.goRun(e.syncAfterPanelEdit)
 	}
 }
 
@@ -161,20 +228,24 @@ func (e *Engine) onPanelReferencesChanged(ev []byte) {
 	e.markStudyDirtyLocked()
 	e.mu.Unlock()
 	if e.host != nil {
-		go func() { _, _ = e.ShowAnalysisTree() }()
+		e.goRun(func() { _, _ = e.ShowAnalysisTree() })
 	}
 }
 
 // launchStudy starts one study goroutine, coalescing overlapping triggers.
 func (e *Engine) launchStudy() {
 	e.mu.Lock()
-	if e.running {
+	if e.running || e.closed {
 		e.mu.Unlock()
 		return
 	}
 	e.running = true
+	e.wg.Add(1)
 	e.mu.Unlock()
-	go e.runAndReport()
+	go func() {
+		defer e.wg.Done()
+		e.runAndReport()
+	}()
 }
 
 // runAndReport runs one study, updates the Solver Monitor and Analysis tree, and reports status.

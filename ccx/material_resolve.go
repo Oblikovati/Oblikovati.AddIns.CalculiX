@@ -21,14 +21,12 @@ func (e *Engine) bodyMaterial(b wire.BodyInfo, fallback MaterialProps) (Material
 	if err != nil {
 		return MaterialProps{}, err
 	}
-	return materialPropsFromInfo(info), nil
+	return mergeMaterialFallback(materialPropsFromInfo(info), fallback), nil
 }
 
 // materialPropsFromInfo converts a host material to the CalculiX unit convention (mm, t, s →
-// N, MPa). Young's modulus GPa→MPa and density g/cm³→t/mm³ match settings.material(); thermal
-// conductivity in W/(m·K) is numerically the consistent-unit value (mW/(mm·K)); electrical
-// conductivity is the reciprocal of resistivity (Ω·m → S/m). The name is sanitised for the
-// deck.
+// N, MPa). Young's modulus GPa→MPa, density g/cm³→t/mm³, specific heat J/(kg·K)→mJ/(t·K),
+// thermal conductivity W/(m·K) == mW/(mm·K), and electrical conductivity 1/ρ (S/m→S/mm).
 func materialPropsFromInfo(info wire.MaterialInfo) MaterialProps {
 	return MaterialProps{
 		Name:            sanitizeMatName(materialLabel(info)),
@@ -37,9 +35,35 @@ func materialPropsFromInfo(info wire.MaterialInfo) MaterialProps {
 		DensityTonneMM3: info.Density * gCm3ToTonneMM3,
 		ExpansionPerK:   info.Thermal.ExpansionCoeff,
 		Conductivity:    info.Thermal.Conductivity,
-		ElectricalSigma: reciprocalOrZero(info.Electrical.Resistivity),
+		ElectricalSigma: reciprocalOrZero(info.Electrical.Resistivity) * sPerMToSPerMM,
+		SpecificHeat:    info.Thermal.SpecificHeat * jKgKToMJtK,
+		YieldMPa:        info.Mechanical.YieldStrength,
 		Ortho:           orthoFromInfo(info),
 	}
+}
+
+// mergeMaterialFallback fills unset (zero) fields on a host-resolved material from the
+// study's fallback material so transient specific heat or thermal/EM defaults are preserved.
+func mergeMaterialFallback(m, fb MaterialProps) MaterialProps {
+	if m.DensityTonneMM3 == 0 {
+		m.DensityTonneMM3 = fb.DensityTonneMM3
+	}
+	if m.ExpansionPerK == 0 {
+		m.ExpansionPerK = fb.ExpansionPerK
+	}
+	if m.Conductivity == 0 {
+		m.Conductivity = fb.Conductivity
+	}
+	if m.ElectricalSigma == 0 {
+		m.ElectricalSigma = fb.ElectricalSigma
+	}
+	if m.SpecificHeat == 0 {
+		m.SpecificHeat = fb.SpecificHeat
+	}
+	if m.YieldMPa == 0 {
+		m.YieldMPa = fb.YieldMPa
+	}
+	return m
 }
 
 // orthoFromInfo returns the orthotropic elastic constants (E, G converted GPa→MPa) when the
@@ -54,6 +78,7 @@ func orthoFromInfo(info wire.MaterialInfo) *OrthoElastic {
 		E1MPa: a.E1 * gpaToMPa, E2MPa: a.E2 * gpaToMPa, E3MPa: a.E3 * gpaToMPa,
 		Nu12: a.Nu12, Nu13: a.Nu13, Nu23: a.Nu23,
 		G12MPa: a.G12 * gpaToMPa, G13MPa: a.G13 * gpaToMPa, G23MPa: a.G23 * gpaToMPa,
+		Alpha1: a.Alpha1, Alpha2: a.Alpha2, Alpha3: a.Alpha3,
 	}
 }
 

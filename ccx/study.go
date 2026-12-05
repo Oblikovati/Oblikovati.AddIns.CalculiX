@@ -3,6 +3,7 @@
 package ccx
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -121,6 +122,7 @@ func (e *Engine) runStudy(bins solverBinaries, settings StudySettings, faces []s
 	if err != nil {
 		return nil, fmt.Errorf("study workdir: %w", err)
 	}
+	defer os.RemoveAll(dir)
 	e.updateMonitorProgress(0.25, "Meshing solid geometry...")
 	mesh, groups, model, err := e.prepareStudy(bins, settings, faces, dir)
 	if err != nil {
@@ -236,6 +238,11 @@ func (e *Engine) collectStatic(stem string, mesh *TetMesh, groups *FaceGroups, f
 	if err := e.renderConstraints(mesh, groups, faces, model); err != nil {
 		return nil, fmt.Errorf("render constraints: %w", err)
 	}
+	var tempScalar *ScalarFieldResult
+	if model.Analysis == AnalysisCoupledThermal && len(res.Temp) > 0 {
+		lo, hi := minMaxField(res.Temp)
+		tempScalar = &ScalarFieldResult{Label: "temperature", Min: lo, Max: hi, Unit: "K"}
+	}
 	return &StudyResult{
 		FrdPath:          stem + ".frd",
 		NodeCount:        len(mesh.Nodes),
@@ -244,6 +251,7 @@ func (e *Engine) collectStatic(stem string, mesh *TetMesh, groups *FaceGroups, f
 		FieldPeak:        fieldPeak,
 		FieldUnit:        unit,
 		MaxDisplacement:  peak(dispMagnitude(res)),
+		Scalar:           tempScalar,
 		ReactionN:        readReaction(stem + ".dat"),
 		GraphicsClientID: resultClientID,
 	}, nil
@@ -329,32 +337,32 @@ func readEigenvalues(datPath string, a AnalysisType) ([]float64, string, string,
 }
 
 func (e *Engine) runDeckWithMonitor(bins solverBinaries, model *AnalysisModel, dir string) (string, error) {
-	stem, output, err := runDeckCapturingOutput(bins, model, dir)
-	e.streamCcxOutput(output)
-	return stem, err
+	return runDeckCapturingOutputCtx(e.context(), bins, model, dir, e.streamCcxLine)
 }
 
 func runDeck(bins solverBinaries, model *AnalysisModel, dir string) (string, error) {
-	stem, _, err := runDeckCapturingOutput(bins, model, dir)
-	return stem, err
+	return runDeckCapturingOutputCtx(context.Background(), bins, model, dir, nil)
 }
 
-func runDeckCapturingOutput(bins solverBinaries, model *AnalysisModel, dir string) (string, string, error) {
+func runDeckCapturingOutputCtx(ctx context.Context, bins solverBinaries, model *AnalysisModel, dir string, onLine func(string)) (string, error) {
 	stem := filepath.Join(dir, "study")
 	if err := writeFile(stem+".inp", func(f *os.File) error { return WriteDeck(f, model) }); err != nil {
-		return "", "", err
+		return "", err
 	}
-	output, runErr := runCcx(bins.ccx, stem)
+	output, runErr := runCcxCtx(ctx, bins.ccx, stem, onLine)
 	if diag := scrapeCcxErrors(output); diag != "" {
-		return "", output, fmt.Errorf("CalculiX: %s", diag)
+		return "", fmt.Errorf("CalculiX: %s", diag)
 	}
 	if runErr != nil {
-		return "", output, fmt.Errorf("CalculiX solve failed: %w\n%s", runErr, lastLines(output, 8))
+		return "", fmt.Errorf("CalculiX solve failed: %w\n%s", runErr, lastLines(output, 8))
+	}
+	if err := checkCcxConvergence(stem, model); err != nil {
+		return "", err
 	}
 	if fi, err := os.Stat(stem + ".frd"); err != nil || fi.Size() == 0 {
-		return "", output, fmt.Errorf("CalculiX produced no results; solver output:\n%s", lastLines(output, 8))
+		return "", fmt.Errorf("CalculiX produced no results; solver output:\n%s", lastLines(output, 8))
 	}
-	return stem, output, nil
+	return stem, nil
 }
 
 func solveStudyDeck(bins solverBinaries, model *AnalysisModel, dir string) (*ResultField, error) {

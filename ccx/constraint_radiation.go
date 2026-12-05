@@ -2,9 +2,9 @@
 
 package ccx
 
-// stefanBoltzmannConsistent is the Stefan-Boltzmann constant in the deck's consistent units
-// (mm, t, s, K → power mW): 5.67e-8 W/(m²·K⁴) = 5.67e-11 mW/(mm²·K⁴).
-const stefanBoltzmannConsistent = 5.67e-11
+// stefanBoltzmannConsistent is the CODATA 2018 Stefan-Boltzmann constant in the deck's
+// consistent units (mm, t, s, K → power mW): 5.670374419e-8 W/(m²·K⁴) = 5.670374419e-11 mW/(mm²·K⁴).
+const stefanBoltzmannConsistent = 5.670374419e-11
 
 // radiateWriter emits a *RADIATE card with one `element, Rn, ambient, emissivity` line per
 // element-face. CalculiX applies q = ε·σ·(T⁴ − ambient⁴), so it relies on the *PHYSICAL
@@ -19,7 +19,7 @@ func (w radiateWriter) WriteStep(d *deckBuf) {
 	}
 	d.line("*RADIATE")
 	for _, ef := range w.c.Faces {
-		d.line("%d, R%d, %.10g, %.10g", ef.Elem, ef.Face, w.c.AmbientK, w.c.Emissivity)
+		d.line("%d, R%d, %.13g, %.13g", ef.Elem, ef.Face, w.c.AmbientK, w.c.Emissivity)
 	}
 }
 
@@ -30,5 +30,5 @@ func writePhysicalConstants(d *deckBuf, m *AnalysisModel) {
 	if len(m.Radiations) == 0 {
 		return
 	}
-	d.line("*PHYSICAL CONSTANTS, ABSOLUTE ZERO=0, STEFAN BOLTZMANN=%.10g", stefanBoltzmannConsistent)
+	d.line("*PHYSICAL CONSTANTS, ABSOLUTE ZERO=0, STEFAN BOLTZMANN=%.13g", stefanBoltzmannConsistent)
 }
