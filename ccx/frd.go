@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -23,11 +24,30 @@ const (
 	frdDataStart  = frdKeyWidth + frdNodeWidth
 )
 
-// ResultField holds the nodal results read back from a .frd: displacement vectors and
-// the symmetric stress tensor (xx, yy, zz, xy, yz, zx), keyed by node id.
+// ResultStep holds the parsed nodal fields for one increment or eigenmode in an .frd file.
+type ResultStep struct {
+	Time   float64
+	Mode   int
+	Disp   map[int][3]float64
+	Stress map[int][6]float64
+	Temp   map[int]float64
+	Strain map[int][6]float64
+	PEEQ   map[int]float64
+	Flux   map[int][3]float64
+	Force  map[int][3]float64
+}
+
+// ResultField holds the nodal results read back from a .frd: the final converged increment's
+// fields at top level plus every parsed increment/mode in Steps (#57).
 type ResultField struct {
 	Disp   map[int][3]float64
 	Stress map[int][6]float64
+	Temp   map[int]float64
+	Strain map[int][6]float64
+	PEEQ   map[int]float64
+	Flux   map[int][3]float64
+	Force  map[int][3]float64
+	Steps  []ResultStep
 }
 
 // frdMode tracks which result block the parser is inside.
@@ -37,96 +57,110 @@ const (
 	frdNone frdMode = iota
 	frdDisp
 	frdStress
+	frdTemp
+	frdStrain
+	frdPEEQ
+	frdFlux
+	frdForce
 )
 
-// parseFRD reads the displacement and stress blocks of a CalculiX .frd result file.
-// Geometry (node/element) blocks and any other result blocks are skipped. The last
-// occurrence of each block wins (the final converged increment).
+type frdParserState struct {
+	res      *ResultField
+	step     *ResultStep
+	mode     frdMode
+	nextMode int
+}
+
+// parseFRD reads all recognized nodal result blocks (DISP, STRESS, NDTEMP, TOSTRAIN, PE,
+// FLUX, FORC) of a CalculiX .frd file. Each new block of a given field replaces the prior
+// map so partial blocks never mix stale nodes, and all steps are retained in Steps (#57).
 func parseFRD(r io.Reader) (*ResultField, error) {
-	res := &ResultField{Disp: map[int][3]float64{}, Stress: map[int][6]float64{}}
+	st := &frdParserState{
+		res: &ResultField{
+			Disp:   map[int][3]float64{},
+			Stress: map[int][6]float64{},
+			Temp:   map[int]float64{},
+			Strain: map[int][6]float64{},
+			PEEQ:   map[int]float64{},
+			Flux:   map[int][3]float64{},
+			Force:  map[int][3]float64{},
+		},
+	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
-	mode := frdNone
 	for sc.Scan() {
-		line := sc.Text()
-		mode = stepFRD(res, line, mode)
+		st.consumeLine(sc.Text())
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read frd: %w", err)
 	}
-	if len(res.Disp) == 0 {
+	if len(st.res.Disp) == 0 {
 		return nil, fmt.Errorf("frd has no displacement block")
 	}
-	return res, nil
+	return st.res, nil
 }
 
-// parseFirstModeDisp reads the displacement of the FIRST result block of a .frd — mode 1 of
-// a modal/buckling analysis (or the only block of a static run) — and stops before the next
-// block, so the first (lowest, most useful) mode shape is what gets visualized.
-func parseFirstModeDisp(r io.Reader) (map[int][3]float64, error) {
-	disp := map[int][3]float64{}
+// parseAllModesDisp reads every DISP block from an .frd file in order (modes 1..N of a
+// modal/buckling analysis or increments of a nonlinear run).
+func parseAllModesDisp(r io.Reader) ([]map[int][3]float64, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
-	mode, blockDone := frdNone, false
+	var modes []map[int][3]float64
+	var cur map[int][3]float64
 	for sc.Scan() {
-		if firstModeStep(sc.Text(), &mode, &blockDone, disp) {
-			break // the next result block begins; keep only the first
-		}
+		cur = stepModeDisp(sc.Text(), cur, &modes)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read frd: %w", err)
 	}
-	if len(disp) == 0 {
+	if len(modes) == 0 {
 		return nil, fmt.Errorf("frd has no mode-shape displacement")
 	}
-	return disp, nil
+	return modes, nil
 }
 
-// firstModeStep advances the first-mode parser by one line, returning true once the first
-// displacement block has ended and the next result block starts.
-func firstModeStep(line string, mode *frdMode, blockDone *bool, disp map[int][3]float64) bool {
+func stepModeDisp(line string, cur map[int][3]float64, modes *[]map[int][3]float64) map[int][3]float64 {
 	switch strings.TrimSpace(frdSlice(line, 0, frdKeyWidth)) {
 	case "-4":
-		if *blockDone {
-			return true
+		if frdBlockMode(line) == frdDisp {
+			return map[int][3]float64{}
 		}
-		*mode = frdBlockMode(line)
+		return nil
 	case "-3":
-		if *mode == frdDisp {
-			*blockDone = true
+		if len(cur) > 0 {
+			*modes = append(*modes, cur)
 		}
-		*mode = frdNone
+		return nil
 	case "-1":
-		if *mode == frdDisp {
+		if cur != nil {
 			if id, v, ok := frdRow(line, 3); ok {
-				disp[id] = [3]float64{v[0], v[1], v[2]}
+				cur[id] = [3]float64{v[0], v[1], v[2]}
 			}
 		}
 	}
-	return false
+	return cur
 }
 
-// parseNodalTemperatures reads the steady-state nodal temperature field (the NDTEMP block)
-// from a heat-transfer .frd. Each data row is "node temperature" (a single scalar).
+// parseFirstModeDisp reads the displacement of the FIRST DISP block of a .frd — mode 1 of
+// a modal/buckling analysis.
+func parseFirstModeDisp(r io.Reader) (map[int][3]float64, error) {
+	modes, err := parseAllModesDisp(r)
+	if err != nil {
+		return nil, err
+	}
+	return modes[0], nil
+}
+
+// parseNodalTemperatures reads the final nodal temperature field (the NDTEMP block)
+// from a heat-transfer or electromagnetic .frd. Each new NDTEMP block resets the map
+// so transient outputs keep only the final converged step cleanly (#57).
 func parseNodalTemperatures(r io.Reader) (map[int]float64, error) {
-	temps := map[int]float64{}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1024*1024), 16*1024*1024)
+	var temps map[int]float64
 	inTemp := false
 	for sc.Scan() {
-		line := sc.Text()
-		switch strings.TrimSpace(frdSlice(line, 0, frdKeyWidth)) {
-		case "-4":
-			inTemp = strings.Contains(line, "NDTEMP")
-		case "-3":
-			inTemp = false
-		case "-1":
-			if inTemp {
-				if id, v, ok := frdRow(line, 1); ok {
-					temps[id] = v[0]
-				}
-			}
-		}
+		temps, inTemp = stepNodalTemp(sc.Text(), temps, inTemp)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read frd: %w", err)
@@ -137,49 +171,210 @@ func parseNodalTemperatures(r io.Reader) (map[int]float64, error) {
 	return temps, nil
 }
 
-// stepFRD advances the parser by one line, returning the (possibly changed) mode.
-func stepFRD(res *ResultField, line string, mode frdMode) frdMode {
+func stepNodalTemp(line string, temps map[int]float64, inTemp bool) (map[int]float64, bool) {
+	switch strings.TrimSpace(frdSlice(line, 0, frdKeyWidth)) {
+	case "-4":
+		if frdBlockMode(line) == frdTemp {
+			return map[int]float64{}, true
+		}
+		return temps, false
+	case "-3":
+		return temps, false
+	case "-1":
+		if inTemp {
+			if id, v, ok := frdRow(line, 1); ok {
+				temps[id] = v[0]
+			}
+		}
+	}
+	return temps, inTemp
+}
+
+func (st *frdParserState) consumeLine(line string) {
+	trimmed := strings.TrimSpace(line)
+	if strings.HasPrefix(trimmed, "1PMODE") {
+		st.nextMode = parseFRDModeNumber(trimmed)
+		return
+	}
+	if strings.HasPrefix(trimmed, "100CL") {
+		st.beginStep(parseFRDTime(line))
+		return
+	}
 	key := strings.TrimSpace(frdSlice(line, 0, frdKeyWidth))
 	switch key {
 	case "-4":
-		return frdBlockMode(line)
+		st.beginBlock(frdBlockMode(line))
 	case "-3":
-		return frdNone
+		st.mode = frdNone
 	case "-1":
-		readFRDData(res, line, mode)
-		return mode
-	default:
-		return mode
+		st.readDataRow(line)
 	}
 }
 
-// frdBlockMode maps a " -4 <NAME>" block header to the mode for its data rows.
-func frdBlockMode(line string) frdMode {
-	switch {
-	case strings.Contains(line, "DISP"):
-		return frdDisp
-	case strings.Contains(line, "STRESS"):
-		return frdStress
-	default:
-		return frdNone // a result block we don't consume (e.g. error estimator)
+func (st *frdParserState) beginStep(t float64) {
+	if st.step != nil && st.step.Time == t && st.step.Mode == st.nextMode {
+		return
 	}
+	st.res.Steps = append(st.res.Steps, ResultStep{
+		Time: t,
+		Mode: st.nextMode,
+	})
+	st.step = &st.res.Steps[len(st.res.Steps)-1]
 }
 
-// readFRDData stores one " -1" data row into the field for the active block.
-func readFRDData(res *ResultField, line string, mode frdMode) {
+func (st *frdParserState) ensureStep() *ResultStep {
+	if st.step == nil {
+		st.beginStep(0)
+	}
+	return st.step
+}
+
+func (st *frdParserState) beginBlock(mode frdMode) {
+	st.mode = mode
+	if mode == frdNone {
+		return
+	}
+	step := st.ensureStep()
+	if st.beginVectorOrTensorBlock(mode, step) {
+		return
+	}
+	st.beginScalarBlock(mode, step)
+}
+
+func (st *frdParserState) beginVectorOrTensorBlock(mode frdMode, step *ResultStep) bool {
 	switch mode {
 	case frdDisp:
-		if id, v, ok := frdRow(line, 3); ok {
-			res.Disp[id] = [3]float64{v[0], v[1], v[2]}
-		}
+		m := map[int][3]float64{}
+		st.res.Disp, step.Disp = m, m
 	case frdStress:
-		if id, v, ok := frdRow(line, 6); ok {
-			res.Stress[id] = [6]float64{v[0], v[1], v[2], v[3], v[4], v[5]}
+		m := map[int][6]float64{}
+		st.res.Stress, step.Stress = m, m
+	case frdStrain:
+		m := map[int][6]float64{}
+		st.res.Strain, step.Strain = m, m
+	case frdFlux:
+		m := map[int][3]float64{}
+		st.res.Flux, step.Flux = m, m
+	case frdForce:
+		m := map[int][3]float64{}
+		st.res.Force, step.Force = m, m
+	default:
+		return false
+	}
+	return true
+}
+
+func (st *frdParserState) beginScalarBlock(mode frdMode, step *ResultStep) {
+	switch mode {
+	case frdTemp:
+		m := map[int]float64{}
+		st.res.Temp, step.Temp = m, m
+	case frdPEEQ:
+		m := map[int]float64{}
+		st.res.PEEQ, step.PEEQ = m, m
+	}
+}
+
+func (st *frdParserState) readDataRow(line string) {
+	switch st.mode {
+	case frdDisp:
+		storeVec3(st.res.Disp, line)
+	case frdStress:
+		storeTensor6(st.res.Stress, line)
+	case frdTemp:
+		storeScalar(st.res.Temp, line)
+	case frdStrain:
+		storeTensor6(st.res.Strain, line)
+	case frdPEEQ:
+		storeScalar(st.res.PEEQ, line)
+	case frdFlux:
+		storeVec3(st.res.Flux, line)
+	case frdForce:
+		storeVec3(st.res.Force, line)
+	}
+}
+
+func storeScalar(dst map[int]float64, line string) {
+	if id, v, ok := frdRow(line, 1); ok {
+		dst[id] = v[0]
+	}
+}
+
+func storeVec3(dst map[int][3]float64, line string) {
+	if id, v, ok := frdRow(line, 3); ok {
+		dst[id] = [3]float64{v[0], v[1], v[2]}
+	}
+}
+
+func storeTensor6(dst map[int][6]float64, line string) {
+	if id, v, ok := frdRow(line, 6); ok {
+		dst[id] = [6]float64{v[0], v[1], v[2], v[3], v[4], v[5]}
+	}
+}
+
+// frdBlockMode maps a " -4  <NAME>" block header to the exact result mode by parsing the
+// block name token rather than substring matching (so DISPI/STRESSI/PSTRESS never collide
+// with DISP/STRESS, #57).
+func frdBlockMode(line string) frdMode {
+	name := frdBlockName(line)
+	switch name {
+	case "DISP":
+		return frdDisp
+	case "STRESS":
+		return frdStress
+	case "NDTEMP":
+		return frdTemp
+	case "TOSTRAIN":
+		return frdStrain
+	case "PE", "PEEQ":
+		return frdPEEQ
+	case "FLUX":
+		return frdFlux
+	case "FORC":
+		return frdForce
+	default:
+		return frdNone
+	}
+}
+
+// frdBlockName extracts the exact field identifier from a " -4  <NAME> ..." record.
+func frdBlockName(line string) string {
+	if len(line) >= 13 {
+		if name := strings.TrimSpace(line[5:13]); name != "" {
+			return name
 		}
 	}
+	fields := strings.Fields(line)
+	if len(fields) >= 2 {
+		return fields[1]
+	}
+	return ""
+}
+
+func parseFRDModeNumber(trimmed string) int {
+	fields := strings.Fields(trimmed)
+	if len(fields) < 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(fields[1])
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+func parseFRDTime(line string) float64 {
+	// Standard 100CL record stores the step time in columns 12..24.
+	if s := strings.TrimSpace(frdSlice(line, 12, 24)); s != "" {
+		if v, err := strconv.ParseFloat(s, 64); err == nil {
+			return v
+		}
+	}
+	return 0
 }
 
 // frdRow parses a data record: the node id and n fixed-width value fields.
+// Sanitizes MSVC "NAN(IND)" tokens to math.NaN() instead of dropping the node (#57).
 func frdRow(line string, n int) (int, []float64, bool) {
 	id, err := strconv.Atoi(strings.TrimSpace(frdSlice(line, frdKeyWidth, frdDataStart)))
 	if err != nil {
@@ -188,13 +383,26 @@ func frdRow(line string, n int) (int, []float64, bool) {
 	vals := make([]float64, n)
 	for i := 0; i < n; i++ {
 		start := frdDataStart + i*frdValueWidth
-		f, err := strconv.ParseFloat(strings.TrimSpace(frdSlice(line, start, start+frdValueWidth)), 64)
-		if err != nil {
+		raw := strings.TrimSpace(frdSlice(line, start, start+frdValueWidth))
+		f, ok := parseFRDFloat(raw)
+		if !ok {
 			return 0, nil, false
 		}
 		vals[i] = f
 	}
 	return id, vals, true
+}
+
+func parseFRDFloat(raw string) (float64, bool) {
+	upper := strings.ToUpper(raw)
+	if strings.Contains(upper, "NAN(") || upper == "NAN" || upper == "-NAN" {
+		return math.NaN(), true
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return 0, false
+	}
+	return f, true
 }
 
 // frdSlice returns line[lo:hi], clamped to the line length (FRD rows may be space-padded

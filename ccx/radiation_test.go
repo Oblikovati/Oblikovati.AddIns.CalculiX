@@ -17,7 +17,7 @@ func TestDeckWritesRadiation(t *testing.T) {
 		Radiations:   []RadiationBC{{Name: "RAD", Faces: []ElemFace{{Elem: 1, Face: 3}}, Emissivity: 0.8, AmbientK: 300}},
 	})
 	for _, want := range []string{
-		"*PHYSICAL CONSTANTS, ABSOLUTE ZERO=0, STEFAN BOLTZMANN=5.67e-11",
+		"*PHYSICAL CONSTANTS, ABSOLUTE ZERO=0, STEFAN BOLTZMANN=5.670374419e-11",
 		"*HEAT TRANSFER, STEADY STATE",
 		"*RADIATE",
 		"1, R3, 300, 0.8", // element, face, ambient temp, emissivity

@@ -2,6 +2,11 @@
 
 package ccx
 
+import (
+	"fmt"
+	"reflect"
+)
+
 // MaterialProps is a material resolved into the CalculiX unit convention (mm, t, s →
 // N, MPa). The deck writer emits these verbatim, so all unit conversion from the host's
 // material data happens once, upstream (see units.go).
@@ -11,9 +16,10 @@ type MaterialProps struct {
 	Poisson         float64            // *ELASTIC Poisson's ratio
 	DensityTonneMM3 float64            // *DENSITY (t/mm^3); only emitted when a body load needs it
 	ExpansionPerK   float64            // *EXPANSION thermal coefficient (1/K); used by thermal stress
+	ExpansionRefK   float64            // *EXPANSION, ZERO=<ref> reference temperature (K); 0 ⇒ ZERO=0.
 	Conductivity    float64            // *CONDUCTIVITY (consistent units); used by heat transfer
-	ElectricalSigma float64            // electrical conductivity (consistent units); used by the electrostatic analogy
-	SpecificHeat    float64            // *SPECIFIC HEAT (consistent units); used by transient coupled analysis
+	ElectricalSigma float64            // electrical conductivity (S/mm); used by the conduction analogy
+	SpecificHeat    float64            // *SPECIFIC HEAT (mJ/(t·K)); used by transient thermal analysis
 	YieldMPa        float64            // *PLASTIC yield stress (MPa); 0 ⇒ purely linear-elastic, no plasticity
 	Ortho           *OrthoElastic      // orthotropic elastic constants; nil ⇒ isotropic (Young/Poisson)
 	Hyper           *NeoHooke          // Neo-Hookean hyperelastic material; nil ⇒ linear elastic
@@ -45,6 +51,7 @@ type OrthoElastic struct {
 	E1MPa, E2MPa, E3MPa    float64
 	Nu12, Nu13, Nu23       float64
 	G12MPa, G13MPa, G23MPa float64
+	Alpha1, Alpha2, Alpha3 float64 // optional orthotropic thermal expansion coefficients (1/K)
 }
 
 // TransientStep parameterizes a time-dependent step: the initial time increment and the
@@ -203,21 +210,57 @@ type AnalysisModel struct {
 	Contacts       []ContactPair   // unilateral contact interfaces between touching bodies (*CONTACT PAIR)
 	InitialTempK   float64         // reference/initial temperature (*INITIAL CONDITIONS); 0 = default
 	Transient      *TransientStep  // time stepping for a transient coupled study; nil = steady state
+	NLGEOM         bool            // explicit geometrically nonlinear step flag (*STEP, NLGEOM)
+	MaxIncrements  int             // optional *STEP, INC=<n> cap (0 ⇒ CalculiX default)
 }
 
 // sections returns the model's material sections, deriving a single section over every
-// element from Material when none are set explicitly. This keeps the single-material path
-// (and every test that sets only Material) writing exactly one *ELSET/*MATERIAL/*SOLID
-// SECTION, while multi-body studies populate Sections directly.
+// element from Material when none are set explicitly, and disambiguating colliding
+// sanitized material names that carry distinct properties (#56).
 func (m *AnalysisModel) sections() []MaterialSection {
 	if len(m.Sections) > 0 {
-		return m.Sections
+		return disambiguateSectionMaterials(m.Sections)
 	}
-	ids := make([]int, len(m.Mesh.Elements))
-	for i, e := range m.Mesh.Elements {
-		ids[i] = e.ID
+	var ids []int
+	if m.Mesh != nil {
+		ids = make([]int, len(m.Mesh.Elements))
+		for i, e := range m.Mesh.Elements {
+			ids[i] = e.ID
+		}
 	}
 	return []MaterialSection{{ElsetName: allElementsSet, Material: m.Material, ElementIDs: ids}}
+}
+
+// disambiguateSectionMaterials ensures that two sections with the same sanitized material
+// name but different physical properties receive distinct *MATERIAL names (e.g. Steel_2).
+func disambiguateSectionMaterials(in []MaterialSection) []MaterialSection {
+	out := make([]MaterialSection, len(in))
+	assigned := map[string]MaterialProps{}
+	for i, sec := range in {
+		out[i] = sec
+		base := sec.Material.Name
+		if prev, exists := assigned[base]; !exists || materialsEqual(prev, sec.Material) {
+			assigned[base] = sec.Material
+			continue
+		}
+		out[i].Material.Name = uniqueMaterialName(base, sec.Material, assigned)
+		assigned[out[i].Material.Name] = out[i].Material
+	}
+	return out
+}
+
+func uniqueMaterialName(base string, mat MaterialProps, assigned map[string]MaterialProps) string {
+	for idx := 2; ; idx++ {
+		cand := fmt.Sprintf("%s_%d", base, idx)
+		if prev, exists := assigned[cand]; !exists || materialsEqual(prev, mat) {
+			return cand
+		}
+	}
+}
+
+func materialsEqual(a, b MaterialProps) bool {
+	a.Name, b.Name = "", ""
+	return reflect.DeepEqual(a, b)
 }
 
 // distinctMaterials returns the model's materials deduplicated by name, preserving first
@@ -238,16 +281,37 @@ func (m *AnalysisModel) distinctMaterials() []MaterialProps {
 // nonlinear boundary condition, so its presence forces an incremented *STATIC solve.
 func (m *AnalysisModel) hasContact() bool { return len(m.Contacts) > 0 }
 
-// maxYoungMPa returns the stiffest material's Young's modulus, used to scale a penalty contact
-// stiffness off the model's real stiffness rather than a hard-coded constant.
+// maxYoungMPa returns the stiffest material's effective Young's modulus (including
+// orthotropic, temperature-table, and Neo-Hookean materials, #56), used to scale penalty
+// contact stiffness off the model's real stiffness rather than a hard-coded constant.
 func (m *AnalysisModel) maxYoungMPa() float64 {
-	var max float64
+	var best float64
 	for _, mat := range m.distinctMaterials() {
-		if mat.YoungMPa > max {
-			max = mat.YoungMPa
+		if e := effectiveYoungMPa(mat); e > best {
+			best = e
 		}
 	}
-	return max
+	return best
+}
+
+func effectiveYoungMPa(mat MaterialProps) float64 {
+	best := mat.YoungMPa
+	if mat.Ortho != nil {
+		for _, e := range []float64{mat.Ortho.E1MPa, mat.Ortho.E2MPa, mat.Ortho.E3MPa} {
+			if e > best {
+				best = e
+			}
+		}
+	}
+	for _, p := range mat.ElasticTable {
+		if p.YoungMPa > best {
+			best = p.YoungMPa
+		}
+	}
+	if mat.Hyper != nil && 6*mat.Hyper.C10 > best {
+		best = 6 * mat.Hyper.C10 // small-strain E ≈ 3μ = 6·C10
+	}
+	return best
 }
 
 // needsDensity reports whether *DENSITY must be written. A gravity body load needs it for

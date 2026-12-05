@@ -15,4 +15,10 @@ const modelUnitMM = 10.0
 const (
 	gpaToMPa       = 1000.0
 	gCm3ToTonneMM3 = 1e-9
+	// sPerMToSPerMM converts electrical conductivity from S/m (1/(Ω·m)) to S/mm to match
+	// the deck's mm length unit and A/mm² current density (1 S/m = 1e-3 S/mm, #55).
+	sPerMToSPerMM = 1e-3
+	// jKgKToMJtK converts specific heat from J/(kg·K) to mJ/(t·K) = mm²/(s²·K) in the
+	// consistent (mm, t, s, K) unit system (#55).
+	jKgKToMJtK = 1e6
 )

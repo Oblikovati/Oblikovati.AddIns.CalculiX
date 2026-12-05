@@ -48,9 +48,9 @@ func TestMaterialPropsFromInfo(t *testing.T) {
 	if m.Conductivity != 50 || m.ExpansionPerK != 1.2e-5 {
 		t.Errorf("thermal props = (%v, %v), want (50, 1.2e-5)", m.Conductivity, m.ExpansionPerK)
 	}
-	wantSigma := 1 / 1.43e-7
-	if math.Abs(m.ElectricalSigma-wantSigma) > 1 {
-		t.Errorf("electrical sigma = %v, want %v (1/resistivity)", m.ElectricalSigma, wantSigma)
+	wantSigma := (1 / 1.43e-7) * sPerMToSPerMM
+	if math.Abs(m.ElectricalSigma-wantSigma) > 1e-3 {
+		t.Errorf("electrical sigma = %v, want %v S/mm", m.ElectricalSigma, wantSigma)
 	}
 	// An unset (zero) resistivity must yield zero conductivity, not a divide-by-zero.
 	if got := materialPropsFromInfo(wire.MaterialInfo{ID: "x"}).ElectricalSigma; got != 0 {

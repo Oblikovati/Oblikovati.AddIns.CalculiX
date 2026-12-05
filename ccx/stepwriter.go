@@ -2,19 +2,15 @@
 
 package ccx
 
+import "strings"
+
 // writeStepBegin opens the analysis step with the procedure card for the analysis type:
 // *STATIC for stress, *FREQUENCY for modal, *BUCKLE for buckling (the latter two take an
 // eigenmode/factor count), *HEAT TRANSFER for heat/electrostatic, and
 // *COUPLED TEMPERATURE-DISPLACEMENT for a coupled thermomechanical study (steady-state, or
 // transient with a "tinc, tper" time line). Unsupported types fall back to a static solve.
 func writeStepBegin(d *deckBuf, m *AnalysisModel) {
-	if m.hasHyperelastic() {
-		// Hyperelasticity is a large-deformation problem: NLGEOM turns on the geometrically
-		// nonlinear formulation for the whole step.
-		d.line("*STEP, NLGEOM")
-	} else {
-		d.line("*STEP")
-	}
+	d.line("%s", stepHeaderLine(m))
 	switch m.Analysis {
 	case AnalysisFrequency:
 		d.line("*FREQUENCY")
@@ -29,6 +25,40 @@ func writeStepBegin(d *deckBuf, m *AnalysisModel) {
 	default:
 		writeStaticProcedure(d, m)
 	}
+}
+
+// stepHeaderLine builds the *STEP card. NLGEOM is restricted to static/thermomech/coupled
+// steps (never emitted on *FREQUENCY or *BUCKLE, #56); INC= is added when MaxIncrements > 0.
+func stepHeaderLine(m *AnalysisModel) string {
+	parts := []string{"*STEP"}
+	if supportsNLGEOM(m.Analysis) && (m.NLGEOM || m.hasHyperelastic()) {
+		parts = append(parts, "NLGEOM")
+	}
+	if m.MaxIncrements > 0 {
+		parts = append(parts, strings.TrimSpace(formatIncParam(m.MaxIncrements)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func supportsNLGEOM(a AnalysisType) bool {
+	return a != AnalysisFrequency && a != AnalysisBuckling &&
+		a != AnalysisHeatTransfer && a != AnalysisElectromagnetic
+}
+
+func formatIncParam(n int) string {
+	const prefix = "INC="
+	if n <= 0 {
+		return ""
+	}
+	// Avoid importing strconv solely for one int formatting.
+	var digits [20]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return prefix + string(digits[i:])
 }
 
 // writeStaticProcedure emits the *STATIC card, adding a time-increment data line when the step
@@ -61,10 +91,11 @@ func writeCoupledProcedure(d *deckBuf, ts *TransientStep) {
 func writeStepOutput(d *deckBuf, m *AnalysisModel) {
 	a := m.Analysis
 	if a == AnalysisHeatTransfer || a == AnalysisElectromagnetic {
-		// NT is the nodal DOF-11 field: temperature for heat, electric potential for the
-		// electrostatic analogy.
+		// NT is nodal DOF-11 (temperature / electric potential); HFL is heat / current flux.
 		d.line("*NODE FILE")
 		d.line("NT")
+		d.line("*EL FILE")
+		d.line("HFL")
 		return
 	}
 	d.line("*NODE FILE")
@@ -75,28 +106,51 @@ func writeStepOutput(d *deckBuf, m *AnalysisModel) {
 	}
 	if a != AnalysisFrequency && a != AnalysisBuckling {
 		d.line("*EL FILE")
-		d.line("S")
+		d.line("%s", elFileFields(m))
 	}
 	writeReactionPrint(d, m)
 }
 
-// writeReactionPrint requests the total reaction force over the clamped support, so the add-in
-// can read it back from the .dat and report it (the support's equilibrium reaction to the load).
-// It is written only for a static stress study with a fixed clamp — a modal/buckling/field study
-// has no meaningful reaction, and an elastic (spring) support carries the load through elements,
-// not boundary reactions.
+func elFileFields(m *AnalysisModel) string {
+	fields := []string{"S", "E"}
+	if m.hasPlasticity() {
+		fields = append(fields, "PEEQ")
+	}
+	if m.Analysis == AnalysisCoupledThermal {
+		fields = append(fields, "HFL")
+	}
+	return strings.Join(fields, ", ")
+}
+
+// writeReactionPrint requests the total reaction force over every fixed or prescribed-
+// displacement support so the add-in can read equilibrium reactions from .dat (#57).
 func writeReactionPrint(d *deckBuf, m *AnalysisModel) {
-	if !reportsReaction(m.Analysis) || len(m.Fixed) == 0 {
+	if !reportsReaction(m.Analysis) {
 		return
 	}
-	d.line("*NODE PRINT, NSET=%s, TOTALS=ONLY", m.Fixed[0].Name)
-	d.line("RF")
+	seen := map[string]bool{}
+	for _, f := range m.Fixed {
+		if f.Name == "" || seen[f.Name] {
+			continue
+		}
+		seen[f.Name] = true
+		d.line("*NODE PRINT, NSET=%s, TOTALS=ONLY", f.Name)
+		d.line("RF")
+	}
+	for _, dp := range m.Displacements {
+		if dp.Name == "" || seen[dp.Name] {
+			continue
+		}
+		seen[dp.Name] = true
+		d.line("*NODE PRINT, NSET=%s, TOTALS=ONLY", dp.Name)
+		d.line("RF")
+	}
 }
 
 // reportsReaction reports whether the analysis produces a boundary reaction the add-in reads —
-// the mechanical static (stress / thermal-stress) studies that resolve through the .frd path.
+// mechanical static, thermal-stress, and coupled temperature-displacement studies (#57).
 func reportsReaction(a AnalysisType) bool {
-	return a == AnalysisStatic || a == AnalysisThermomech
+	return a == AnalysisStatic || a == AnalysisThermomech || a == AnalysisCoupledThermal
 }
 
 // writeStepEnd closes the analysis step.

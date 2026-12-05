@@ -21,6 +21,10 @@ func principalStresses(s [6]float64) (float64, float64, float64) {
 	q := (sxx + syy + szz) / 3
 	p2 := (sxx-q)*(sxx-q) + (syy-q)*(syy-q) + (szz-q)*(szz-q) + 2*offDiag
 	p := math.Sqrt(p2 / 6)
+	if p == 0 {
+		// Guard against subnormal off-diagonal underflow where offDiag > 0 but sqrt(p2/6) == 0 (#57).
+		return sortDesc3(sxx, syy, szz)
+	}
 	r := math.Max(-1, math.Min(1, deviatoricDet(s, q, p)/2))
 	phi := math.Acos(r) / 3
 	hi := q + 2*p*math.Cos(phi)

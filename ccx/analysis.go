@@ -366,7 +366,7 @@ func (s StudySettings) elasticTable() []ElasticTempPoint {
 		return nil
 	}
 	return []ElasticTempPoint{
-		{YoungMPa: s.YoungGPa * gpaToMPa, Poisson: s.Poisson, TempK: 0},
+		{YoungMPa: s.YoungGPa * gpaToMPa, Poisson: s.Poisson, TempK: s.ColdTempK},
 		{YoungMPa: s.YoungHotGPa * gpaToMPa, Poisson: s.Poisson, TempK: s.HotTempK},
 	}
 }
