@@ -17,6 +17,13 @@ func (w radiateWriter) WriteStep(d *deckBuf) {
 	if len(w.c.Faces) == 0 || w.c.Emissivity == 0 {
 		return
 	}
+	if w.c.CavityName != "" {
+		d.line("*RADIATE, CAVITY=%s", w.c.CavityName)
+		for _, ef := range w.c.Faces {
+			d.line("%d, R%dCR, %.13g, %.13g", ef.Elem, ef.Face, w.c.AmbientK, w.c.Emissivity)
+		}
+		return
+	}
 	d.line("*RADIATE")
 	for _, ef := range w.c.Faces {
 		d.line("%d, R%d, %.13g, %.13g", ef.Elem, ef.Face, w.c.AmbientK, w.c.Emissivity)

@@ -36,12 +36,15 @@ func constraintWriters(m *AnalysisModel) []ConstraintWriter {
 	if m.Centrifugal != nil {
 		cs = append(cs, centrifugalWriter{c: m.Centrifugal})
 	}
+	for i := range m.RigidBodies {
+		cs = append(cs, rigidBodyWriter{c: &m.RigidBodies[i]})
+	}
 	return appendThermalWriters(cs, m)
 }
 
 // appendThermalWriters appends the heat-transfer / thermal-stress boundary-condition writers:
-// uniform thermal load, prescribed temperatures, surface fluxes, convective films, and the
-// volumetric body heat source.
+// uniform thermal load, prescribed temperatures, surface fluxes, concentrated fluxes,
+// convective films, volumetric body heat, and radiation.
 func appendThermalWriters(cs []ConstraintWriter, m *AnalysisModel) []ConstraintWriter {
 	if m.Thermal != nil {
 		cs = append(cs, thermalWriter{c: m.Thermal})
@@ -51,6 +54,9 @@ func appendThermalWriters(cs []ConstraintWriter, m *AnalysisModel) []ConstraintW
 	}
 	for i := range m.HeatFluxes {
 		cs = append(cs, heatFluxWriter{c: &m.HeatFluxes[i]})
+	}
+	for i := range m.ConcentratedFlux {
+		cs = append(cs, cfluxWriter{c: &m.ConcentratedFlux[i]})
 	}
 	for i := range m.Films {
 		cs = append(cs, filmWriter{c: &m.Films[i]})

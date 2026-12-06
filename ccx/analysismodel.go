@@ -11,19 +11,21 @@ import (
 // N, MPa). The deck writer emits these verbatim, so all unit conversion from the host's
 // material data happens once, upstream (see units.go).
 type MaterialProps struct {
-	Name            string             // *MATERIAL name
-	YoungMPa        float64            // *ELASTIC Young's modulus (MPa = N/mm^2)
-	Poisson         float64            // *ELASTIC Poisson's ratio
-	DensityTonneMM3 float64            // *DENSITY (t/mm^3); only emitted when a body load needs it
-	ExpansionPerK   float64            // *EXPANSION thermal coefficient (1/K); used by thermal stress
-	ExpansionRefK   float64            // *EXPANSION, ZERO=<ref> reference temperature (K); 0 ⇒ ZERO=0.
-	Conductivity    float64            // *CONDUCTIVITY (consistent units); used by heat transfer
-	ElectricalSigma float64            // electrical conductivity (S/mm); used by the conduction analogy
-	SpecificHeat    float64            // *SPECIFIC HEAT (mJ/(t·K)); used by transient thermal analysis
-	YieldMPa        float64            // *PLASTIC yield stress (MPa); 0 ⇒ purely linear-elastic, no plasticity
-	Ortho           *OrthoElastic      // orthotropic elastic constants; nil ⇒ isotropic (Young/Poisson)
-	Hyper           *NeoHooke          // Neo-Hookean hyperelastic material; nil ⇒ linear elastic
-	ElasticTable    []ElasticTempPoint // temperature-dependent isotropic elasticity; empty ⇒ constant Young/Poisson
+	Name                 string             // *MATERIAL name
+	YoungMPa             float64            // *ELASTIC Young's modulus (MPa = N/mm^2)
+	Poisson              float64            // *ELASTIC Poisson's ratio
+	DensityTonneMM3      float64            // *DENSITY (t/mm^3); only emitted when a body load needs it
+	ExpansionPerK        float64            // *EXPANSION thermal coefficient (1/K); used by thermal stress
+	ExpansionRefK        float64            // *EXPANSION, ZERO=<ref> reference temperature (K); 0 ⇒ ZERO=0.
+	Conductivity         float64            // *CONDUCTIVITY (consistent units); used by heat transfer
+	ElectricalSigma      float64            // electrical conductivity (S/mm); used by electric conduction
+	RelativePermittivity float64            // relative permittivity ε_r (dimensionless); used by electrostatics (#69)
+	SpecificHeat         float64            // *SPECIFIC HEAT (mJ/(t·K)); used by transient thermal analysis
+	YieldMPa             float64            // *PLASTIC yield stress (MPa); 0 ⇒ purely linear-elastic, no plasticity
+	PlasticCurve         [][2]float64       // optional multi-point *PLASTIC (stressMPa, plasticStrain) curve (#70)
+	Ortho                *OrthoElastic      // orthotropic elastic constants; nil ⇒ isotropic (Young/Poisson)
+	Hyper                *NeoHooke          // Neo-Hookean hyperelastic material; nil ⇒ linear elastic
+	ElasticTable         []ElasticTempPoint // temperature-dependent isotropic elasticity; empty ⇒ constant Young/Poisson
 }
 
 // NeoHooke is a compressible Neo-Hookean hyperelastic material in the CalculiX *HYPERELASTIC,
@@ -99,7 +101,8 @@ type RadiationBC struct {
 	Name       string
 	Faces      []ElemFace
 	Emissivity float64 // surface emissivity (0..1)
-	AmbientK   float64 // ambient temperature (K)
+	AmbientK   float64 // ambient temperature (K); -1.0 for closed cavity (#70)
+	CavityName string  // optional CAVITY=<name> for cavity radiation (emits RnCR, #70)
 }
 
 // ThermalLoad applies a uniform temperature change over the whole body for an uncoupled
@@ -194,39 +197,50 @@ type CentrifugalLoad struct {
 // body (its element ids), so a part of mixed materials writes one *MATERIAL + *SOLID SECTION
 // per distinct material (CalculiX's per-material ELSET idiom).
 type MaterialSection struct {
-	ElsetName  string        // *ELSET / *SOLID SECTION set name (e.g. "Eb0")
-	Material   MaterialProps // the material assigned to this set
-	ElementIDs []int         // ids of the elements in the set
+	ElsetName   string               // *ELSET / *SOLID SECTION set name (e.g. "Eb0")
+	Material    MaterialProps        // the material assigned to this set
+	ElementIDs  []int                // ids of the elements in the set
+	Orientation *MaterialOrientation // optional local *ORIENTATION for orthotropic sections (#70)
 }
 
 // AnalysisModel is one fully-resolved study ready to be written as a CalculiX deck: the
 // solid mesh, the material(s), and the loads/boundary conditions, in CalculiX units.
 type AnalysisModel struct {
-	Analysis       AnalysisType
-	Mesh           *TetMesh
-	Material       MaterialProps     // the (first/only) material; see Sections for multi-material
-	Sections       []MaterialSection // per-body material sections; empty ⇒ single Material over all elements
-	Fixed          []FixedConstraint
-	Springs        []SpringSupport // elastic-support faces (grounded *SPRING foundation)
-	Displacements  []DisplacementBC
-	Forces         []ForceLoad
-	Pressures      []PressureLoad
-	Gravity        *GravityLoad
-	Centrifugal    *CentrifugalLoad
-	Thermal        *ThermalLoad
-	Temperatures   []TemperatureBC // prescribed temperatures (heat transfer)
-	HeatFluxes     []HeatFlux      // surface heat fluxes (heat transfer)
-	Films          []FilmBC        // convective film exchanges (heat transfer)
-	BodyHeat       *BodyHeat       // volumetric internal heat generation (heat transfer)
-	Radiations     []RadiationBC   // radiative face exchanges (heat transfer)
-	EigenmodeCount int             // number of modes/factors for *FREQUENCY / *BUCKLE
-	ResultField    ResultFieldKind // which scalar field a stress result is coloured by
-	Ties           []TieConstraint // bonded interfaces between touching bodies (*TIE)
-	Contacts       []ContactPair   // unilateral contact interfaces between touching bodies (*CONTACT PAIR)
-	InitialTempK   float64         // reference/initial temperature (*INITIAL CONDITIONS); 0 = default
-	Transient      *TransientStep  // time stepping for a transient coupled study; nil = steady state
-	NLGEOM         bool            // explicit geometrically nonlinear step flag (*STEP, NLGEOM)
-	MaxIncrements  int             // optional *STEP, INC=<n> cap (0 ⇒ CalculiX default)
+	Analysis         AnalysisType
+	Mesh             *TetMesh
+	Material         MaterialProps     // the (first/only) material; see Sections for multi-material
+	Sections         []MaterialSection // per-body material sections; empty ⇒ single Material over all elements
+	Fixed            []FixedConstraint
+	Springs          []SpringSupport // elastic-support faces (grounded *SPRING foundation)
+	Displacements    []DisplacementBC
+	Forces           []ForceLoad
+	Pressures        []PressureLoad
+	Gravity          *GravityLoad
+	Centrifugal      *CentrifugalLoad
+	Thermal          *ThermalLoad
+	Temperatures     []TemperatureBC       // prescribed temperatures (heat transfer)
+	HeatFluxes       []HeatFlux            // surface heat fluxes (heat transfer)
+	Films            []FilmBC              // convective film exchanges (heat transfer)
+	BodyHeat         *BodyHeat             // volumetric internal heat generation (heat transfer)
+	Radiations       []RadiationBC         // radiative face exchanges (heat transfer)
+	EigenmodeCount   int                   // number of modes/factors for *FREQUENCY / *BUCKLE
+	ResultField      ResultFieldKind       // which scalar field a stress result is coloured by
+	Ties             []TieConstraint       // bonded interfaces between touching bodies (*TIE)
+	Contacts         []ContactPair         // unilateral contact interfaces between touching bodies (*CONTACT PAIR)
+	InitialTempK     float64               // reference/initial temperature (*INITIAL CONDITIONS); 0 = default
+	Transient        *TransientStep        // time stepping for transient thermal/coupled study; nil = steady state
+	NLGEOM           bool                  // explicit geometrically nonlinear step flag (*STEP, NLGEOM)
+	MaxIncrements    int                   // optional *STEP, INC=<n> cap (0 ⇒ CalculiX default)
+	Electrostatic    bool                  // true ⇒ dielectric electrostatics (ε₀·εᵣ) instead of conduction (#69)
+	UncoupledThermal bool                  // true ⇒ *UNCOUPLED TEMPERATURE-DISPLACEMENT (#70)
+	SolverName       string                // optional SOLVER=<PASTIX|SPOOLES|ITERATIVE SCALING> (#70)
+	DirectStep       bool                  // optional DIRECT incrementation on *STATIC/*HEAT TRANSFER (#70)
+	FreqLowHz        float64               // optional lower frequency bound (Hz) on *FREQUENCY (#70)
+	FreqHighHz       float64               // optional upper frequency bound (Hz) on *FREQUENCY (#70)
+	ConcentratedFlux []ConcentratedFlux    // *CFLUX concentrated DOF-11 sources (#69, #70)
+	RigidBodies      []RigidBodyConstraint // *RIGID BODY constraints for moments/torques (#70)
+	Amplitudes       []AmplitudeCurve      // *AMPLITUDE time curves (#70)
+	SectionPrints    []SectionPrint        // *SECTION PRINT resultant outputs (#70)
 }
 
 // sections returns the model's material sections, deriving a single section over every
@@ -354,7 +368,7 @@ func (m *AnalysisModel) hasPlasticity() bool {
 		return false
 	}
 	for _, mat := range m.distinctMaterials() {
-		if mat.YieldMPa > 0 {
+		if mat.YieldMPa > 0 || len(mat.PlasticCurve) > 0 {
 			return true
 		}
 	}

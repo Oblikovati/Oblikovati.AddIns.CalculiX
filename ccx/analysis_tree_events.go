@@ -16,17 +16,37 @@ import (
 func (e *Engine) handleAnalysisNode(node, gesture, menuItem string) {
 	switch gesture {
 	case "double":
-		go func() { _, _ = e.ShowPanel() }()
+		e.goRun(func() { _, _ = e.ShowPanel() })
 	case "menu":
 		e.analysisMenu(node, menuItem)
+	case "visibility":
+		e.toggleNodeVisibility(node)
+	}
+}
+
+func (e *Engine) toggleNodeVisibility(node string) {
+	if !strings.HasPrefix(node, "result") {
+		return
+	}
+	e.mu.Lock()
+	e.treeState.resultVisible = !e.treeState.resultVisible
+	vis := e.treeState.resultVisible
+	hasHost := e.host != nil
+	e.mu.Unlock()
+	if hasHost {
+		e.goRun(func() {
+			_ = e.api.Graphics().SetVisible(resultClientID, vis)
+			_, _ = e.ShowAnalysisTree()
+		})
 	}
 }
 
 // analysisMenu dispatches a context-menu action on an Analysis-tree node.
-// "run" on the analysis root drives launchStudy's coalescing guard (same as the ribbon
-// command). Constraint mutations go through runAndRefreshAnalysisTree so the pane updates.
-// Everything else ("edit") opens the flat study panel.
 func (e *Engine) analysisMenu(node, item string) {
+	if idx, ok := conIndexOf(node); ok && item == "delete" {
+		e.runAndRefreshAnalysisTree(func() { e.removeConstraint(idx) })
+		return
+	}
 	switch {
 	case node == "analysis" && item == "run":
 		e.launchStudy()
@@ -35,18 +55,29 @@ func (e *Engine) analysisMenu(node, item string) {
 	case node == "constraints" && item == "clear":
 		e.runAndRefreshAnalysisTree(e.clearConstraints)
 	default: // solver/mesh/mat/result "edit" → open the panel
-		go func() { _, _ = e.ShowPanel() }()
+		e.goRun(func() { _, _ = e.ShowPanel() })
 	}
 }
 
-// runAndRefreshAnalysisTree runs a mutating action off the session goroutine (it makes host
-// calls — selection, panel redraws), then re-declares the Analysis pane so the tree reflects
-// the new state.
+func (e *Engine) removeConstraint(idx int) {
+	e.mu.Lock()
+	removed := e.analysis.RemoveConstraint(idx)
+	if removed {
+		e.markStudyDirtyLocked()
+	}
+	e.mu.Unlock()
+	if removed {
+		_, _ = e.ShowPanel()
+	}
+}
+
+// runAndRefreshAnalysisTree runs a mutating action off the session goroutine, then refreshes
+// the Analysis tree pane.
 func (e *Engine) runAndRefreshAnalysisTree(action func()) {
-	go func() {
+	e.goRun(func() {
 		action()
 		_, _ = e.ShowAnalysisTree()
-	}()
+	})
 }
 
 // conIndexOf parses a leaf node ID of the form "con:N" and returns N. Category nodes

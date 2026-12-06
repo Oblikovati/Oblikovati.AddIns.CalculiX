@@ -13,12 +13,19 @@ func (p pressureWriter) WriteStep(d *deckBuf) {
 	if len(p.c.Faces) == 0 || (!perFace && p.c.MPa == 0) {
 		return
 	}
-	d.line("*DLOAD")
+	headerWritten := false
 	for i, ef := range p.c.Faces {
 		mpa := p.c.MPa
 		if perFace {
 			mpa = p.c.PerFaceMPa[i]
+			if mpa == 0 {
+				continue // skip zero-pressure facets above free surface (#70)
+			}
 		}
-		d.line("%d, P%d, %.10g", ef.Elem, ef.Face, mpa)
+		if !headerWritten {
+			d.line("*DLOAD")
+			headerWritten = true
+		}
+		d.line("%d, P%d, %.13g", ef.Elem, ef.Face, mpa)
 	}
 }

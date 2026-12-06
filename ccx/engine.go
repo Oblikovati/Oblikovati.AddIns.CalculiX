@@ -142,6 +142,49 @@ func (e *Engine) goRun(fn func()) {
 	}()
 }
 
+// studyStateEnvelope persists both the femmodel.Analysis aggregate and engine-level UI
+// scoping so studies survive document save/reopen (#68).
+type studyStateEnvelope struct {
+	Analysis    json.RawMessage `json:"analysis"`
+	ScopedFaces []string        `json:"scopedFaces,omitempty"`
+	BuilderKind ConstraintKind  `json:"builderKind,omitempty"`
+}
+
+// SaveStudyJSON serializes the active FEA study state to JSON (#68).
+func (e *Engine) SaveStudyJSON() ([]byte, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	raw, err := e.analysis.MarshalJSON()
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(studyStateEnvelope{
+		Analysis:    raw,
+		ScopedFaces: append([]string(nil), e.scopedFaces...),
+		BuilderKind: e.builderKind,
+	})
+}
+
+// LoadStudyJSON restores a previously serialized FEA study state into the engine (#68).
+func (e *Engine) LoadStudyJSON(data []byte) error {
+	var env studyStateEnvelope
+	if err := json.Unmarshal(data, &env); err != nil {
+		return fmt.Errorf("load study: %w", err)
+	}
+	a, err := femmodel.UnmarshalAnalysis(env.Analysis)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.analysis = a
+	e.scopedFaces = append([]string(nil), env.ScopedFaces...)
+	e.builderKind = env.BuilderKind
+	e.cachedMesh, e.cachedRes, e.cachedModes = nil, nil, nil
+	e.markStudyDirtyLocked()
+	e.mu.Unlock()
+	return nil
+}
+
 // study snapshots the study model under lock and projects it to the flat StudySettings the
 // pipeline consumes — the ONE seam the mesh/deck/solve/render path reads.
 func (e *Engine) study() (StudySettings, []ConstraintSpec) {

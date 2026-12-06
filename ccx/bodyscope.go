@@ -5,6 +5,7 @@ package ccx
 import (
 	"fmt"
 
+	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
 )
 
@@ -28,7 +29,11 @@ func (e *Engine) scopeBodies(settings StudySettings, solids []wire.BodyInfo, fac
 	}
 	scoped := bodiesOwningFaces(solids, refs, faceKeys)
 	if len(scoped) == 0 {
-		return solids, nil // selected faces matched no body's topology — keep the whole part
+		e.appendMonitorLog(false, wire.LogLineSpec{
+			Text:     "Body scope 'selected' matched no body topology; falling back to all solid bodies.",
+			Severity: types.SeverityWarning,
+		})
+		return solids, nil
 	}
 	return scoped, nil
 }

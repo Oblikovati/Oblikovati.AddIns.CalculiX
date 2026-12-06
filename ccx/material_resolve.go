@@ -29,16 +29,17 @@ func (e *Engine) bodyMaterial(b wire.BodyInfo, fallback MaterialProps) (Material
 // thermal conductivity W/(m·K) == mW/(mm·K), and electrical conductivity 1/ρ (S/m→S/mm).
 func materialPropsFromInfo(info wire.MaterialInfo) MaterialProps {
 	return MaterialProps{
-		Name:            sanitizeMatName(materialLabel(info)),
-		YoungMPa:        info.Mechanical.YoungsModulus * gpaToMPa,
-		Poisson:         info.Mechanical.PoissonsRatio,
-		DensityTonneMM3: info.Density * gCm3ToTonneMM3,
-		ExpansionPerK:   info.Thermal.ExpansionCoeff,
-		Conductivity:    info.Thermal.Conductivity,
-		ElectricalSigma: reciprocalOrZero(info.Electrical.Resistivity) * sPerMToSPerMM,
-		SpecificHeat:    info.Thermal.SpecificHeat * jKgKToMJtK,
-		YieldMPa:        info.Mechanical.YieldStrength,
-		Ortho:           orthoFromInfo(info),
+		Name:                 sanitizeMatName(materialLabel(info)),
+		YoungMPa:             info.Mechanical.YoungsModulus * gpaToMPa,
+		Poisson:              info.Mechanical.PoissonsRatio,
+		DensityTonneMM3:      info.Density * gCm3ToTonneMM3,
+		ExpansionPerK:        info.Thermal.ExpansionCoeff,
+		Conductivity:         info.Thermal.Conductivity,
+		ElectricalSigma:      reciprocalOrZero(info.Electrical.Resistivity) * sPerMToSPerMM,
+		RelativePermittivity: info.Electrical.RelativePermittivity,
+		SpecificHeat:         info.Thermal.SpecificHeat * jKgKToMJtK,
+		YieldMPa:             info.Mechanical.YieldStrength,
+		Ortho:                orthoFromInfo(info),
 	}
 }
 
