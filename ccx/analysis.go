@@ -185,8 +185,26 @@ const (
 	ResultDisplacement ResultFieldKind = "displacement"
 	// ResultMaxPrincipal colours by the maximum (most tensile) principal stress.
 	ResultMaxPrincipal ResultFieldKind = "max principal stress"
+	// ResultMidPrincipal colours by the intermediate principal stress (sigma2, #67).
+	ResultMidPrincipal ResultFieldKind = "mid principal stress"
 	// ResultMinPrincipal colours by the minimum (most compressive) principal stress.
 	ResultMinPrincipal ResultFieldKind = "min principal stress"
+	// ResultTresca colours by maximum shear / Tresca stress (sigma1 - sigma3)/2 (#67).
+	ResultTresca ResultFieldKind = "tresca shear stress"
+	// ResultSafetyFactor colours by yield safety factor YieldMPa / sigma_vM (#67).
+	ResultSafetyFactor ResultFieldKind = "safety factor"
+	// ResultPEEQ colours by equivalent plastic strain PEEQ (#67).
+	ResultPEEQ ResultFieldKind = "plastic strain"
+	// ResultTotalStrain colours by von Mises equivalent total strain (#67).
+	ResultTotalStrain ResultFieldKind = "total strain"
+	// ResultTemperature colours by nodal temperature NDTEMP (coupled studies, #67).
+	ResultTemperature ResultFieldKind = "temperature"
+	// ResultHeatFlux colours by heat/electric flux magnitude |HFL| (#67).
+	ResultHeatFlux ResultFieldKind = "heat flux"
+	// ResultDispX / ResultDispY / ResultDispZ colour by individual displacement components (#67).
+	ResultDispX ResultFieldKind = "disp x"
+	ResultDispY ResultFieldKind = "disp y"
+	ResultDispZ ResultFieldKind = "disp z"
 )
 
 // resultFieldOptions lists the panel dropdown choices in display order.
@@ -195,7 +213,17 @@ func resultFieldOptions() []string {
 		string(ResultVonMises),
 		string(ResultDisplacement),
 		string(ResultMaxPrincipal),
+		string(ResultMidPrincipal),
 		string(ResultMinPrincipal),
+		string(ResultTresca),
+		string(ResultSafetyFactor),
+		string(ResultPEEQ),
+		string(ResultTotalStrain),
+		string(ResultTemperature),
+		string(ResultHeatFlux),
+		string(ResultDispX),
+		string(ResultDispY),
+		string(ResultDispZ),
 	}
 }
 

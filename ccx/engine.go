@@ -31,19 +31,23 @@ type Engine struct {
 	host HostCaller
 	api  *client.Client
 
-	mu              sync.Mutex         // guards analysis, UI state, closed, and running flag
-	ctx             context.Context    // cancelled on Shutdown to terminate active solver/mesher runs (#59)
-	cancel          context.CancelFunc // cancels ctx
-	wg              sync.WaitGroup     // tracks background goroutines so Shutdown drains them (#59)
-	closed          bool               // true once Shutdown has been called
-	analysis        *femmodel.Analysis // tree-owned source of truth (Solver/Mesh/Material/Result/Constraints)
-	builderKind     ConstraintKind     // constraint type the Study Inspector builder adds next
-	scopedFaces     []string           // raw face keys scoped via PanelReferenceList
-	treeState       studyTreeState     // live solve/mesh/dirty badges for BrowserPane and readouts
-	monitorLogs     []wire.LogLineSpec // buffered Solver Monitor console lines
-	monitorProgress float64            // Solver Monitor progress fraction in [0, 1]
-	monitorStatus   string             // Solver Monitor progress caption
-	running         bool               // coalesces overlapping study command triggers
+	mu              sync.Mutex           // guards analysis, UI state, closed, and running flag
+	ctx             context.Context      // cancelled on Shutdown to terminate active solver/mesher runs (#59)
+	cancel          context.CancelFunc   // cancels ctx
+	wg              sync.WaitGroup       // tracks background goroutines so Shutdown drains them (#59)
+	closed          bool                 // true once Shutdown has been called
+	analysis        *femmodel.Analysis   // tree-owned source of truth (Solver/Mesh/Material/Result/Constraints)
+	builderKind     ConstraintKind       // constraint type the Study Inspector builder adds next
+	scopedFaces     []string             // raw face keys scoped via PanelReferenceList
+	treeState       studyTreeState       // live solve/mesh/dirty badges for BrowserPane and readouts
+	monitorLogs     []wire.LogLineSpec   // buffered Solver Monitor console lines
+	monitorProgress float64              // Solver Monitor progress fraction in [0, 1]
+	monitorStatus   string               // Solver Monitor progress caption
+	running         bool                 // coalesces overlapping study command triggers
+	cachedMesh      *TetMesh             // last solved mesh for cached re-rendering (#66)
+	cachedRes       *ResultField         // last solved static/coupled result (#66)
+	cachedModes     []map[int][3]float64 // last solved eigenmodes (#66)
+	cachedYieldMPa  float64              // yield stress for cached safety-factor field (#67)
 }
 
 // NewEngine binds the engine to the host transport with the default study parameters.
@@ -94,6 +98,23 @@ func (e *Engine) clearOverlays() {
 		_ = e.api.Graphics().Delete(id)
 	}
 	_, _ = e.api.Graphics().DeleteLegend(ResultLegendID)
+}
+
+func (e *Engine) cacheResult(mesh *TetMesh, res *ResultField, yieldMPa float64) {
+	e.mu.Lock()
+	e.cachedMesh = mesh
+	e.cachedRes = res
+	e.cachedModes = nil
+	e.cachedYieldMPa = yieldMPa
+	e.mu.Unlock()
+}
+
+func (e *Engine) cacheModes(mesh *TetMesh, modes []map[int][3]float64) {
+	e.mu.Lock()
+	e.cachedMesh = mesh
+	e.cachedModes = modes
+	e.cachedRes = nil
+	e.mu.Unlock()
 }
 
 func (e *Engine) context() context.Context {

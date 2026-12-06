@@ -55,17 +55,37 @@ func readNodes(sc *bufio.Scanner, mesh *TetMesh) error {
 	}
 	mesh.Nodes = make([]Node, 0, count)
 	for i := 0; i < count && sc.Scan(); i++ {
-		f := strings.Fields(sc.Text())
-		if len(f) < 4 {
-			return fmt.Errorf("msh node line %d malformed: %q", i, sc.Text())
+		n, err := parseNodeLine(sc.Text(), i)
+		if err != nil {
+			return err
 		}
-		id, _ := strconv.Atoi(f[0])
-		x, _ := strconv.ParseFloat(f[1], 64)
-		y, _ := strconv.ParseFloat(f[2], 64)
-		z, _ := strconv.ParseFloat(f[3], 64)
-		mesh.Nodes = append(mesh.Nodes, Node{ID: id, X: x, Y: y, Z: z})
+		mesh.Nodes = append(mesh.Nodes, n)
 	}
 	return nil
+}
+
+func parseNodeLine(line string, row int) (Node, error) {
+	f := strings.Fields(line)
+	if len(f) < 4 {
+		return Node{}, fmt.Errorf("msh node line %d malformed: %q", row, line)
+	}
+	id, err := strconv.Atoi(f[0])
+	if err != nil {
+		return Node{}, fmt.Errorf("msh node line %d invalid id %q: %w", row, f[0], err)
+	}
+	x, err := strconv.ParseFloat(f[1], 64)
+	if err != nil {
+		return Node{}, fmt.Errorf("msh node line %d invalid x %q: %w", row, f[1], err)
+	}
+	y, err := strconv.ParseFloat(f[2], 64)
+	if err != nil {
+		return Node{}, fmt.Errorf("msh node line %d invalid y %q: %w", row, f[2], err)
+	}
+	z, err := strconv.ParseFloat(f[3], 64)
+	if err != nil {
+		return Node{}, fmt.Errorf("msh node line %d invalid z %q: %w", row, f[3], err)
+	}
+	return Node{ID: id, X: x, Y: y, Z: z}, nil
 }
 
 // readElements consumes an $Elements block, keeping tetrahedra (as volume elements)
@@ -80,15 +100,20 @@ func readElements(sc *bufio.Scanner, mesh *TetMesh) error {
 		if err != nil || len(nums) < 3 {
 			return fmt.Errorf("msh element line %d malformed: %q", i, sc.Text())
 		}
-		addElement(mesh, nums)
+		if err := addElement(mesh, nums); err != nil {
+			return fmt.Errorf("msh element line %d: %w", i, err)
+		}
 	}
 	return nil
 }
 
 // addElement appends one parsed element row to the mesh as a tet or boundary facet.
 // Row layout (MSH 2.2): id, type, ntags, <ntags tags>, node-ids...
-func addElement(mesh *TetMesh, nums []int) {
+func addElement(mesh *TetMesh, nums []int) error {
 	id, etype, ntags := nums[0], nums[1], nums[2]
+	if ntags < 0 || 3+ntags > len(nums) {
+		return fmt.Errorf("invalid ntags=%d for row of %d fields", ntags, len(nums))
+	}
 	nodes := nums[3+ntags:]
 	switch etype {
 	case gmshTet10:
@@ -104,6 +129,7 @@ func addElement(mesh *TetMesh, nums []int) {
 			})
 		}
 	}
+	return nil
 }
 
 // elementaryTag returns the gmsh elementary (geometric) entity tag of an element row.

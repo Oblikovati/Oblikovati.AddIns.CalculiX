@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 // MeshOptions controls the volume mesh gmsh generates.
@@ -64,17 +65,24 @@ func (g GmshMesher) Mesh(surface *SurfaceMesh, opts MeshOptions, workdir string)
 // reclassification also separates the surface into per-face groups (one elementary
 // surface tag each), which mshparse records for FaceKey binding.
 func writeGeo(f *os.File, stlName string, size float64, order ElementOrder) error {
+	highOrderOpt := 0
+	if order == QuadraticTet {
+		highOrderOpt = 2
+	}
 	_, err := fmt.Fprintf(f, `Merge "%s";
 ClassifySurfaces{40*Pi/180, 1, 1, Pi};
 CreateGeometry;
 Surface Loop(1) = Surface{:};
 Volume(1) = {1};
-Mesh.MeshSizeMax = %g;
+General.NumThreads = %d;
+Mesh.MeshSizeMax = %.15g;
 Mesh.MeshSizeMin = 0;
 Mesh.ElementOrder = %d;
 Mesh.Algorithm3D = 1;
 Mesh.Optimize = 1;
-`, stlName, size, int(order))
+Mesh.OptimizeNetgen = 1;
+Mesh.HighOrderOptimize = %d;
+`, stlName, runtime.NumCPU(), size, int(order), highOrderOpt)
 	return err
 }
 

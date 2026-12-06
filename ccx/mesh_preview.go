@@ -4,6 +4,7 @@ package ccx
 
 import (
 	"fmt"
+	"os"
 
 	"oblikovati.org/api/types"
 	"oblikovati.org/api/wire"
@@ -15,24 +16,66 @@ const meshPreviewClientID = "ccx.mesh.preview"
 // meshPreviewColor paints the finite-element wireframe preview in Indigo-Violet accent tone.
 var meshPreviewColor = []float32{0.51, 0.45, 0.98, 0.90}
 
-// PreviewMeshOnHost tessellates all solid bodies in the active document and renders their
-// unique triangle edges as a 3D wireframe mesh preview in the viewport, returning the facet count.
+// PreviewMeshOnHost meshes all solid bodies with gmsh (honoring MeshSizeMM and
+// ElementOrder) and renders the real FEA surface wireframe, returning the element count.
+// When gmsh is unavailable (e.g. pure-Go headless unit tests), falls back to CAD facets (#65).
 //
-//	facets, err := eng.PreviewMeshOnHost()
+//	count, err := eng.PreviewMeshOnHost()
 func (e *Engine) PreviewMeshOnHost() (int, error) {
 	solids, err := e.solidBodies()
 	if err != nil {
 		return 0, err
 	}
-	coords, edges, facets, err := e.collectWireframeData(solids)
+	coords, edges, count, err := e.previewWireframe(solids)
 	if err != nil {
 		return 0, err
 	}
 	if _, err := e.api.Graphics().AddLines(meshPreviewClientID, coords, edges, meshPreviewColor); err != nil {
 		return 0, fmt.Errorf("render mesh preview: %w", err)
 	}
-	e.recordMeshPreview(facets)
-	return facets, nil
+	e.recordMeshPreview(count)
+	return count, nil
+}
+
+func (e *Engine) previewWireframe(solids []wire.BodyInfo) ([]float64, []int, int, error) {
+	bins, err := findSolverBinaries()
+	if err == nil {
+		if coords, edges, count, meshErr := e.gmshPreviewWireframe(bins, solids); meshErr == nil {
+			return coords, edges, count, nil
+		}
+	}
+	return e.collectWireframeData(solids)
+}
+
+func (e *Engine) gmshPreviewWireframe(bins solverBinaries, solids []wire.BodyInfo) ([]float64, []int, int, error) {
+	dir, err := os.MkdirTemp("", "ccx-preview")
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	defer os.RemoveAll(dir)
+	settings, _ := e.study()
+	mesh, err := e.meshSolidBodies(bins, settings, solids, dir)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	coords, edges := tetMeshWireframe(mesh)
+	return coords, edges, len(mesh.Elements), nil
+}
+
+// tetMeshWireframe flattens a TetMesh's boundary facets into model-unit coordinates and
+// deduplicated line-list edge pairs.
+func tetMeshWireframe(mesh *TetMesh) ([]float64, []int) {
+	idToPos := make(map[int]int, len(mesh.Nodes))
+	coords := make([]float64, 0, len(mesh.Nodes)*3)
+	for _, n := range mesh.Nodes {
+		idToPos[n.ID] = len(coords) / 3
+		coords = append(coords, n.X/modelUnitMM, n.Y/modelUnitMM, n.Z/modelUnitMM)
+	}
+	triIdx := make([]int, 0, len(mesh.Surface)*3)
+	for _, bf := range mesh.Surface {
+		triIdx = append(triIdx, idToPos[bf.Corners[0]], idToPos[bf.Corners[1]], idToPos[bf.Corners[2]])
+	}
+	return coords, extractWireframeEdges(triIdx, 0)
 }
 
 // previewMeshAndReport runs PreviewMeshOnHost off the session goroutine and logs the outcome.

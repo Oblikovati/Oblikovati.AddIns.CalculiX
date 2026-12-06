@@ -31,30 +31,78 @@ var (
 // model in symbols; the node set is sampled evenly to this many.
 const maxConstraintGlyphs = 24
 
-// renderConstraints draws solid 3D fixed-support cubes and load arrows over the model,
-// mirroring the support/load symbols a dedicated FEA setup shows. The first selected face
-// is the support. A surface load (force/pressure) draws arrows on the loaded faces; a
-// gravity body load draws arrows spread over the whole body. Coordinates are converted
-// from the mesh's millimetres back to host model units.
+// renderConstraints clears stale glyph groups and draws solid 3D support cubes and load
+// arrows from the actual resolved model constraints (not hardcoded face indices, #66).
 func (e *Engine) renderConstraints(mesh *TetMesh, groups *FaceGroups, faces []string, model *AnalysisModel) error {
+	e.clearConstraintGlyphs()
 	index := mesh.nodeByID()
 	length := glyphScale(mesh)
 	if model.Analysis == AnalysisElectromagnetic {
 		return e.drawPotentialFaces(groups, faces, index, length)
 	}
-	if err := e.drawSupports(groups.Nodes[faces[0]], index, length); err != nil {
+	if err := e.drawSupports(resolvedSupportNodes(model, groups, faces), index, length); err != nil {
 		return err
 	}
 	if model.Gravity != nil {
 		return e.drawBodyLoad(mesh, model.Gravity.Dir, index, length)
 	}
-	return e.drawLoads(groups, faces[1:], loadDirection(model), index, length)
+	return e.drawResolvedLoads(groups, faces, model, index, length)
+}
+
+func (e *Engine) clearConstraintGlyphs() {
+	if e.host == nil {
+		return
+	}
+	for _, id := range []string{supportsClientID, loadsClientID, potentialClientID} {
+		_ = e.api.Graphics().Delete(id)
+	}
+}
+
+func resolvedSupportNodes(model *AnalysisModel, groups *FaceGroups, faces []string) []int {
+	var nodes []int
+	for _, f := range model.Fixed {
+		nodes = append(nodes, f.Nodes...)
+	}
+	for _, s := range model.Springs {
+		nodes = append(nodes, s.Nodes...)
+	}
+	for _, d := range model.Displacements {
+		nodes = append(nodes, d.Nodes...)
+	}
+	if len(nodes) == 0 && len(faces) > 0 && groups != nil {
+		nodes = groups.Nodes[faces[0]]
+	}
+	return dedupeInts(nodes)
+}
+
+func (e *Engine) drawResolvedLoads(groups *FaceGroups, faces []string, model *AnalysisModel, index map[int]Node, length float64) error {
+	g := &glyphMesh{}
+	for _, f := range model.Forces {
+		dir := unitDir(f.Dir)
+		for _, nid := range sampleNodes(f.Nodes) {
+			g.arrow(modelPoint(index[nid]), dir, length)
+		}
+	}
+	if len(model.Forces) == 0 && len(model.Pressures) > 0 && len(faces) > 1 && groups != nil {
+		for _, key := range faces[1:] {
+			dir := loadDirection(model)
+			if n := groups.Normals[key]; dot(n, n) > 0 {
+				dir = [3]float64{-n[0], -n[1], -n[2]} // positive pressure pushes inward
+			}
+			for _, nid := range sampleNodes(groups.Nodes[key]) {
+				g.arrow(modelPoint(index[nid]), dir, length)
+			}
+		}
+	}
+	return e.pushGlyphs(loadsClientID, g, loadColor)
 }
 
 // drawPotentialFaces marks an electrostatic study's boundary faces: red cubes on the
-// applied-voltage face, cyan cubes on the ground face(s) — a high/low pairing in place of
-// the support/arrow symbols, which carry no meaning for a potential field.
+// applied-voltage face, cyan cubes on the ground face(s) — guarding empty faces (#66).
 func (e *Engine) drawPotentialFaces(groups *FaceGroups, faces []string, index map[int]Node, length float64) error {
+	if len(faces) == 0 || groups == nil {
+		return nil
+	}
 	if err := e.drawCubes(potentialClientID, highPotentialColor, groups.Nodes[faces[0]], index, length); err != nil {
 		return err
 	}
@@ -69,7 +117,7 @@ func (e *Engine) drawPotentialFaces(groups *FaceGroups, faces []string, index ma
 // force (which has no single loaded face).
 func (e *Engine) drawBodyLoad(mesh *TetMesh, dir [3]float64, index map[int]Node, length float64) error {
 	g := &glyphMesh{}
-	for _, nid := range sampleNodes(surfaceNodeIDs(mesh), maxConstraintGlyphs) {
+	for _, nid := range sampleNodes(surfaceNodeIDs(mesh)) {
 		g.arrow(modelPoint(index[nid]), dir, length)
 	}
 	return e.pushGlyphs(loadsClientID, g, loadColor)
@@ -100,21 +148,10 @@ func (e *Engine) drawSupports(nodes []int, index map[int]Node, length float64) e
 func (e *Engine) drawCubes(clientID string, color []float32, nodes []int, index map[int]Node, length float64) error {
 	g := &glyphMesh{}
 	half := length * 0.16
-	for _, nid := range sampleNodes(nodes, maxConstraintGlyphs) {
+	for _, nid := range sampleNodes(nodes) {
 		g.cube(modelPoint(index[nid]), half)
 	}
 	return e.pushGlyphs(clientID, g, color)
-}
-
-// drawLoads paints a solid arrow at each loaded-face node, pointing along the load.
-func (e *Engine) drawLoads(groups *FaceGroups, faces []string, loadDir [3]float64, index map[int]Node, length float64) error {
-	g := &glyphMesh{}
-	for _, key := range faces {
-		for _, nid := range sampleNodes(groups.Nodes[key], maxConstraintGlyphs) {
-			g.arrow(modelPoint(index[nid]), loadDir, length)
-		}
-	}
-	return e.pushGlyphs(loadsClientID, g, loadColor)
 }
 
 // pushGlyphs pushes a glyph mesh as a lit, OnTop client-graphics group so the aids render
@@ -179,14 +216,14 @@ func meshBounds(mesh *TetMesh) ([3]float64, [3]float64) {
 	return lo, hi
 }
 
-// sampleNodes returns up to limit node ids spread evenly across the set.
-func sampleNodes(nodes []int, limit int) []int {
-	if len(nodes) <= limit {
+// sampleNodes returns up to maxConstraintGlyphs node ids spread evenly across the set.
+func sampleNodes(nodes []int) []int {
+	if len(nodes) <= maxConstraintGlyphs {
 		return nodes
 	}
-	step := float64(len(nodes)) / float64(limit)
-	out := make([]int, 0, limit)
-	for i := 0; i < limit; i++ {
+	step := float64(len(nodes)) / float64(maxConstraintGlyphs)
+	out := make([]int, 0, maxConstraintGlyphs)
+	for i := 0; i < maxConstraintGlyphs; i++ {
 		out = append(out, nodes[int(float64(i)*step)])
 	}
 	return out
