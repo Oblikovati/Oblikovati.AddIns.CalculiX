@@ -35,6 +35,9 @@ func (e *Engine) solidBodies() ([]wire.BodyInfo, error) {
 // are meshed independently, so coincident interfaces between bonded bodies are NOT node-
 // conformal (a documented limitation; bonded contact would need tie constraints).
 func (e *Engine) meshSolidBodies(bins solverBinaries, settings StudySettings, solids []wire.BodyInfo, dir string) (*TetMesh, error) {
+	if mesh, ok := e.tryMeshViaSTEP(bins, settings, solids, dir); ok {
+		return mesh, nil
+	}
 	meshes := make([]*TetMesh, 0, len(solids))
 	opts := MeshOptions{SizeMM: settings.MeshSizeMM, Order: settings.ElementOrder}
 	for i, b := range solids {
