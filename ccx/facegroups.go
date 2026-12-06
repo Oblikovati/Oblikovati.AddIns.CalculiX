@@ -5,6 +5,7 @@ package ccx
 import (
 	"fmt"
 	"math"
+	"sort"
 
 	"oblikovati.org/api/wire"
 )
@@ -27,6 +28,9 @@ const normalAlignMin = 0.9
 type faceAgg struct {
 	centroidSum [3]float64
 	normalSum   [3]float64
+	areaSum     float64
+	lo, hi      [3]float64
+	hasBounds   bool
 	count       int
 	nodes       map[int]bool
 	facets      [][3]int
@@ -51,7 +55,8 @@ func (e *Engine) buildFaceGroups(faceKeys []string, mesh *TetMesh, solids []wire
 			return nil, err
 		}
 		hc, hn := surfaceCentroidNormal(host)
-		match := matchFace(groups, hc, hn)
+		hLo, hHi := surfaceBounds(host)
+		match := matchFaceWithBounds(groups, hc, hn, hLo, hHi)
 		if match == nil {
 			return nil, fmt.Errorf("face %s did not match any mesh surface group", key)
 		}
@@ -83,55 +88,97 @@ func groupBoundaryByFace(mesh *TetMesh) map[int]*faceAgg {
 	index := mesh.nodeByID()
 	groups := map[int]*faceAgg{}
 	for _, bf := range mesh.Surface {
-		c, n := facetCentroidNormal(bf, index)
+		a, b, c := nodeXYZ(index[bf.Corners[0]]), nodeXYZ(index[bf.Corners[1]]), nodeXYZ(index[bf.Corners[2]])
+		cen := [3]float64{(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3}
+		area := triArea3D(index[bf.Corners[0]], index[bf.Corners[1]], index[bf.Corners[2]])
+		n := triNormal(a, b, c)
 		agg := groups[bf.Face]
 		if agg == nil {
 			agg = &faceAgg{nodes: map[int]bool{}}
 			groups[bf.Face] = agg
 		}
-		agg.accumulate(c, n, bf.Nodes, bf.Corners)
+		agg.accumulate(cen, n, area, [3][3]float64{a, b, c}, bf.Nodes, bf.Corners)
 	}
 	return groups
 }
 
-// accumulate folds one facet's centroid, normal, nodes, and corner triple into the aggregate.
-func (a *faceAgg) accumulate(centroid, normal [3]float64, nodes []int, corners [3]int) {
-	for k := 0; k < 3; k++ {
-		a.centroidSum[k] += centroid[k]
-		a.normalSum[k] += normal[k]
+// accumulate folds one facet's area-weighted centroid/normal, bounds, nodes, and corners.
+func (a *faceAgg) accumulate(centroid, normal [3]float64, area float64, pts [3][3]float64, nodes []int, corners [3]int) {
+	w := area
+	if w <= 0 {
+		w = 1
 	}
+	for k := 0; k < 3; k++ {
+		a.centroidSum[k] += centroid[k] * w
+		a.normalSum[k] += normal[k] * w
+	}
+	a.areaSum += w
 	a.count++
+	a.expandBounds(pts)
 	for _, n := range nodes {
 		a.nodes[n] = true
 	}
 	a.facets = append(a.facets, corners)
 }
 
-// centroid returns the mean facet centroid of the group.
+func (a *faceAgg) expandBounds(pts [3][3]float64) {
+	for _, p := range pts {
+		if !a.hasBounds {
+			a.lo, a.hi, a.hasBounds = p, p, true
+			continue
+		}
+		for k := 0; k < 3; k++ {
+			a.lo[k] = math.Min(a.lo[k], p[k])
+			a.hi[k] = math.Max(a.hi[k], p[k])
+		}
+	}
+}
+
+// centroid returns the area-weighted centroid of the group.
 func (a *faceAgg) centroid() [3]float64 {
-	inv := 1.0 / float64(a.count)
+	if a.areaSum == 0 {
+		return [3]float64{}
+	}
+	inv := 1.0 / a.areaSum
 	return [3]float64{a.centroidSum[0] * inv, a.centroidSum[1] * inv, a.centroidSum[2] * inv}
 }
 
-// normal returns the (unit) mean facet normal of the group.
+// normal returns the (unit) area-weighted mean facet normal of the group.
 func (a *faceAgg) normal() [3]float64 { return normalize(a.normalSum) }
 
-// nodeList returns the group's node ids.
+// nodeList returns the group's node ids in deterministic ascending order (#65).
 func (a *faceAgg) nodeList() []int {
 	ids := make([]int, 0, len(a.nodes))
 	for n := range a.nodes {
 		ids = append(ids, n)
 	}
+	sort.Ints(ids)
 	return ids
 }
 
-// matchFace returns the boundary group whose normal aligns with hn and whose centroid is
-// closest to hc, or nil if none aligns.
-func matchFace(groups map[int]*faceAgg, hc, hn [3]float64) *faceAgg {
+// matchFaceWithBounds handles planar faces (same-sign normal preference + multi-patch
+// merging) and closed/curved faces whose mean normal cancels to ~0 (bbox + proximity, #65).
+func matchFaceWithBounds(groups map[int]*faceAgg, hc, hn, hLo, hHi [3]float64) *faceAgg {
+	tags := sortedGroupTags(groups)
+	if math.Sqrt(dot(hn, hn)) < 0.1 {
+		return matchCurvedFace(groups, tags, hc, hLo, hHi)
+	}
+	if best := matchPlanarPass(groups, tags, hc, hn, false); best != nil {
+		return best
+	}
+	return matchPlanarPass(groups, tags, hc, hn, true)
+}
+
+func matchPlanarPass(groups map[int]*faceAgg, tags []int, hc, hn [3]float64, allowFlipped bool) *faceAgg {
 	var best *faceAgg
 	bestDist := math.Inf(1)
-	for _, agg := range groups {
-		if math.Abs(dot(agg.normal(), hn)) < normalAlignMin {
+	for _, tag := range tags {
+		agg := groups[tag]
+		align := dot(agg.normal(), hn)
+		if allowFlipped {
+			align = math.Abs(align)
+		}
+		if align < normalAlignMin {
 			continue
 		}
 		if d := distance(agg.centroid(), hc); d < bestDist {
@@ -141,13 +188,68 @@ func matchFace(groups map[int]*faceAgg, hc, hn [3]float64) *faceAgg {
 	return best
 }
 
-// facetCentroidNormal returns a boundary facet's corner centroid and unit normal.
-func facetCentroidNormal(bf BoundaryFacet, index map[int]Node) ([3]float64, [3]float64) {
-	a := nodeXYZ(index[bf.Corners[0]])
-	b := nodeXYZ(index[bf.Corners[1]])
-	c := nodeXYZ(index[bf.Corners[2]])
-	centroid := [3]float64{(a[0] + b[0] + c[0]) / 3, (a[1] + b[1] + c[1]) / 3, (a[2] + b[2] + c[2]) / 3}
-	return centroid, triNormal(a, b, c)
+func matchCurvedFace(groups map[int]*faceAgg, tags []int, hc, hLo, hHi [3]float64) *faceAgg {
+	diag := distance(hLo, hHi)
+	tol := math.Max(diag*0.05, 1e-3)
+	merged := &faceAgg{nodes: map[int]bool{}}
+	for _, tag := range tags {
+		agg := groups[tag]
+		if agg.hasBounds && boxesOverlap(agg.lo, agg.hi, hLo, hHi, tol) {
+			mergeAggInto(merged, agg)
+		}
+	}
+	if merged.count > 0 {
+		return merged
+	}
+	return nearestGroupByCentroid(groups, tags, hc)
+}
+
+func mergeAggInto(dst, src *faceAgg) {
+	for k := 0; k < 3; k++ {
+		dst.centroidSum[k] += src.centroidSum[k]
+		dst.normalSum[k] += src.normalSum[k]
+	}
+	dst.areaSum += src.areaSum
+	dst.count += src.count
+	for n := range src.nodes {
+		dst.nodes[n] = true
+	}
+	dst.facets = append(dst.facets, src.facets...)
+}
+
+func nearestGroupByCentroid(groups map[int]*faceAgg, tags []int, hc [3]float64) *faceAgg {
+	var best *faceAgg
+	bestDist := math.Inf(1)
+	for _, tag := range tags {
+		agg := groups[tag]
+		if d := distance(agg.centroid(), hc); d < bestDist {
+			bestDist, best = d, agg
+		}
+	}
+	return best
+}
+
+func sortedGroupTags(groups map[int]*faceAgg) []int {
+	tags := make([]int, 0, len(groups))
+	for tag := range groups {
+		tags = append(tags, tag)
+	}
+	sort.Ints(tags)
+	return tags
+}
+
+func surfaceBounds(s *SurfaceMesh) ([3]float64, [3]float64) {
+	if len(s.Verts) == 0 {
+		return [3]float64{}, [3]float64{}
+	}
+	lo, hi := s.Verts[0], s.Verts[0]
+	for _, v := range s.Verts[1:] {
+		for k := 0; k < 3; k++ {
+			lo[k] = math.Min(lo[k], v[k])
+			hi[k] = math.Max(hi[k], v[k])
+		}
+	}
+	return lo, hi
 }
 
 // surfaceCentroidNormal returns the mean triangle centroid and unit mean normal of a

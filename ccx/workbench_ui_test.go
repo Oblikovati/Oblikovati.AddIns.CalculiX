@@ -309,7 +309,7 @@ func TestRenderResultModeAndScalarFieldUseViridisAnd2DLegend(t *testing.T) {
 		},
 		Disp: map[int][3]float64{1: {0, 0, 0}, 2: {0.1, 0, 0}, 3: {0, 0.2, 0}},
 	}
-	pk, label, unit, err := eng.renderResult(mesh, res, ResultVonMises)
+	pk, label, unit, err := eng.renderResult(mesh, res, ResultVonMises, 0, 0)
 	if err != nil || pk != 200 || label != "von Mises stress" || unit != "MPa" {
 		t.Fatalf("renderResult = (%v, %q, %q, %v)", pk, label, unit, err)
 	}
@@ -339,7 +339,7 @@ func TestRenderResultModeAndScalarFieldUseViridisAnd2DLegend(t *testing.T) {
 	if err := os.WriteFile(frd, []byte(frdContent), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := eng.renderModeShape(frd, mesh); err != nil {
+	if err := eng.renderModeShape(frd, mesh, 0); err != nil {
 		t.Fatalf("renderModeShape: %v", err)
 	}
 	if len(fake.legends) != 3 {

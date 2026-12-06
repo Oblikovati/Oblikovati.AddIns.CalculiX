@@ -138,7 +138,7 @@ func (e *Engine) runStudy(bins solverBinaries, settings StudySettings, faces []s
 		return nil, err
 	}
 	e.updateMonitorProgress(0.85, "Rendering viewport field & legend...")
-	return e.collectResults(stem, mesh, groups, faces, model)
+	return e.collectResults(stem, settings, mesh, groups, faces, model)
 }
 
 func (e *Engine) prepareStudy(bins solverBinaries, settings StudySettings, faces []string, dir string) (*TetMesh, *FaceGroups, *AnalysisModel, error) {
@@ -173,16 +173,16 @@ func (e *Engine) scopedSolidBodies(settings StudySettings, faces []string) ([]wi
 	return e.scopeBodies(settings, solids, faces)
 }
 
-func (e *Engine) collectResults(stem string, mesh *TetMesh, groups *FaceGroups, faces []string, model *AnalysisModel) (*StudyResult, error) {
+func (e *Engine) collectResults(stem string, settings StudySettings, mesh *TetMesh, groups *FaceGroups, faces []string, model *AnalysisModel) (*StudyResult, error) {
 	switch model.Analysis {
 	case AnalysisFrequency, AnalysisBuckling:
-		return e.collectModal(stem, mesh, groups, faces, model)
+		return e.collectModal(stem, settings.DeformScale, mesh, groups, faces, model)
 	case AnalysisHeatTransfer:
 		return e.collectScalarField(stem, mesh, groups, faces, model, "temperature", "Temperature", "K")
 	case AnalysisElectromagnetic:
 		return e.collectScalarField(stem, mesh, groups, faces, model, "electric potential", "Electric Potential", "V")
 	default:
-		return e.collectStatic(stem, mesh, groups, faces, model)
+		return e.collectStatic(stem, settings.DeformScale, mesh, groups, faces, model)
 	}
 }
 
@@ -248,12 +248,13 @@ func (e *Engine) resolveBodyMaterials(settings StudySettings, solids []wire.Body
 	return out, nil
 }
 
-func (e *Engine) collectStatic(stem string, mesh *TetMesh, groups *FaceGroups, faces []string, model *AnalysisModel) (*StudyResult, error) {
+func (e *Engine) collectStatic(stem string, deformScale float64, mesh *TetMesh, groups *FaceGroups, faces []string, model *AnalysisModel) (*StudyResult, error) {
 	res, err := parseFRDFile(stem + ".frd")
 	if err != nil {
 		return nil, err
 	}
-	fieldPeak, label, unit, err := e.renderResult(mesh, res, model.ResultField)
+	e.cacheResult(mesh, res, model.Material.YieldMPa)
+	fieldPeak, label, unit, err := e.renderResult(mesh, res, model.ResultField, deformScale, model.Material.YieldMPa)
 	if err != nil {
 		return nil, fmt.Errorf("render result: %w", err)
 	}
@@ -292,12 +293,12 @@ func readReaction(datPath string) float64 {
 	return reactionMagnitude(v)
 }
 
-func (e *Engine) collectModal(stem string, mesh *TetMesh, groups *FaceGroups, faces []string, model *AnalysisModel) (*StudyResult, error) {
+func (e *Engine) collectModal(stem string, deformScale float64, mesh *TetMesh, groups *FaceGroups, faces []string, model *AnalysisModel) (*StudyResult, error) {
 	modes, kind, unit, err := readEigenvalues(stem+".dat", model.Analysis)
 	if err != nil {
 		return nil, err
 	}
-	if err := e.renderModeShape(stem+".frd", mesh); err != nil {
+	if err := e.renderModeShape(stem+".frd", mesh, deformScale); err != nil {
 		return nil, fmt.Errorf("render mode shape: %w", err)
 	}
 	if err := e.renderConstraints(mesh, groups, faces, model); err != nil {

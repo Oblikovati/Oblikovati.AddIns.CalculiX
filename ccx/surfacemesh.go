@@ -34,7 +34,7 @@ func weldSurface(coords []float64, indices []int) (*SurfaceMesh, error) {
 	}
 	eps := weldEpsilon(coords)
 	mesh := &SurfaceMesh{}
-	remap := make(map[[3]int64]int, len(coords)/3)
+	remap := make(map[[3]int64][]int, len(coords)/3)
 	src := make([]int, len(coords)/3) // raw vertex -> welded index
 	for i := 0; i < len(coords)/3; i++ {
 		v := [3]float64{coords[3*i], coords[3*i+1], coords[3*i+2]}
@@ -59,21 +59,39 @@ func addWeldedTri(src []int, a, b, c int) *[3]int {
 	return &tri
 }
 
-// intern returns the welded index of v, quantising to an epsilon grid so coincident
-// vertices share a key. A new vertex is appended on first sight.
-func (m *SurfaceMesh) intern(v [3]float64, eps float64, remap map[[3]int64]int) int {
-	key := [3]int64{
-		int64(math.Round(v[0] / eps)),
-		int64(math.Round(v[1] / eps)),
-		int64(math.Round(v[2] / eps)),
+// intern returns the welded index of v using a 27-cell spatial hash neighborhood with
+// exact Euclidean distance <= eps so vertices straddling a grid boundary still weld (#65).
+func (m *SurfaceMesh) intern(v [3]float64, eps float64, remap map[[3]int64][]int) int {
+	cell := [3]int64{
+		int64(math.Floor(v[0] / eps)),
+		int64(math.Floor(v[1] / eps)),
+		int64(math.Floor(v[2] / eps)),
 	}
-	if idx, ok := remap[key]; ok {
+	if idx, ok := m.findNearby(v, cell, eps*eps, remap); ok {
 		return idx
 	}
 	idx := len(m.Verts)
 	m.Verts = append(m.Verts, v)
-	remap[key] = idx
+	remap[cell] = append(remap[cell], idx)
 	return idx
+}
+
+func (m *SurfaceMesh) findNearby(v [3]float64, cell [3]int64, eps2 float64, remap map[[3]int64][]int) (int, bool) {
+	for dx := int64(-1); dx <= 1; dx++ {
+		for dy := int64(-1); dy <= 1; dy++ {
+			for dz := int64(-1); dz <= 1; dz++ {
+				key := [3]int64{cell[0] + dx, cell[1] + dy, cell[2] + dz}
+				for _, idx := range remap[key] {
+					u := m.Verts[idx]
+					d2 := (u[0]-v[0])*(u[0]-v[0]) + (u[1]-v[1])*(u[1]-v[1]) + (u[2]-v[2])*(u[2]-v[2])
+					if d2 <= eps2 {
+						return idx, true
+					}
+				}
+			}
+		}
+	}
+	return 0, false
 }
 
 // weldEpsilon derives the merge tolerance from the coordinate bounding box.
@@ -134,9 +152,9 @@ func (m *SurfaceMesh) writeSTL(w io.Writer) error {
 	for _, tri := range m.Tris {
 		a, b, c := m.Verts[tri[0]], m.Verts[tri[1]], m.Verts[tri[2]]
 		n := triNormal(a, b, c)
-		fmt.Fprintf(bw, " facet normal %g %g %g\n  outer loop\n", n[0], n[1], n[2])
+		fmt.Fprintf(bw, " facet normal %.15g %.15g %.15g\n  outer loop\n", n[0], n[1], n[2])
 		for _, v := range [3][3]float64{a, b, c} {
-			fmt.Fprintf(bw, "   vertex %g %g %g\n", v[0], v[1], v[2])
+			fmt.Fprintf(bw, "   vertex %.15g %.15g %.15g\n", v[0], v[1], v[2])
 		}
 		fmt.Fprint(bw, "  endloop\n endfacet\n")
 	}

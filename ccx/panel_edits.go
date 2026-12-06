@@ -4,13 +4,21 @@ package ccx
 
 import "strings"
 
-// applyPanelEdit writes one edited study parameter back into the engine, keyed by control id,
-// and marks any prior solved result stale.
+// applyPanelEdit writes one edited study parameter back into the engine, keyed by control id.
+// View-only result edits (result_field, deform_scale) re-render cached results without
+// marking the study dirty (#66).
 func (e *Engine) applyPanelEdit(controlID, value string) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.routePanelEditLocked(controlID, value) {
+	isViewOnly := controlID == "result_field" || controlID == "deform_scale"
+	changed := e.routePanelEditLocked(controlID, value)
+	hasCache := e.cachedRes != nil && e.cachedMesh != nil
+	hasHost := e.host != nil
+	if changed && (!isViewOnly || !hasCache) {
 		e.markStudyDirtyLocked()
+	}
+	e.mu.Unlock()
+	if changed && isViewOnly && hasCache && hasHost {
+		e.goRun(func() { _ = e.RerenderCachedResult() })
 	}
 }
 
