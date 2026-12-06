@@ -13,18 +13,48 @@ func writeStepBegin(d *deckBuf, m *AnalysisModel) {
 	d.line("%s", stepHeaderLine(m))
 	switch m.Analysis {
 	case AnalysisFrequency:
-		d.line("*FREQUENCY")
-		d.line("%d", m.EigenmodeCount)
+		writeFrequencyProcedure(d, m)
 	case AnalysisBuckling:
 		d.line("*BUCKLE")
 		d.line("%d", m.EigenmodeCount)
-	case AnalysisHeatTransfer, AnalysisElectromagnetic:
+	case AnalysisHeatTransfer:
+		writeHeatProcedure(d, m)
+	case AnalysisElectromagnetic:
 		d.line("*HEAT TRANSFER, STEADY STATE")
 	case AnalysisCoupledThermal:
-		writeCoupledProcedure(d, m.Transient)
+		writeCoupledProcedure(d, m)
 	default:
 		writeStaticProcedure(d, m)
 	}
+}
+
+func writeFrequencyProcedure(d *deckBuf, m *AnalysisModel) {
+	d.line("%s", withSolverParam("*FREQUENCY", m.SolverName))
+	if m.FreqLowHz > 0 || m.FreqHighHz > 0 {
+		d.line("%d, %.13g, %.13g", m.EigenmodeCount, m.FreqLowHz, m.FreqHighHz)
+		return
+	}
+	d.line("%d", m.EigenmodeCount)
+}
+
+func writeHeatProcedure(d *deckBuf, m *AnalysisModel) {
+	if m.Transient == nil {
+		d.line("%s", withSolverParam("*HEAT TRANSFER, STEADY STATE", m.SolverName))
+		return
+	}
+	card := withSolverParam("*HEAT TRANSFER", m.SolverName)
+	if m.DirectStep {
+		card += ", DIRECT"
+	}
+	d.line("%s", card)
+	d.line("%.13g, %.13g", m.Transient.IncrementS, m.Transient.TotalS)
+}
+
+func withSolverParam(card, solver string) string {
+	if solver == "" {
+		return card
+	}
+	return card + ", SOLVER=" + solver
 }
 
 // stepHeaderLine builds the *STEP card. NLGEOM is restricted to static/thermomech/coupled
@@ -67,21 +97,32 @@ func formatIncParam(n int) string {
 // past yield, rather than applying it in one shot; a purely linear study omits it (one
 // increment, as before).
 func writeStaticProcedure(d *deckBuf, m *AnalysisModel) {
-	d.line("*STATIC")
+	card := withSolverParam("*STATIC", m.SolverName)
+	if m.DirectStep {
+		card += ", DIRECT"
+	}
+	d.line("%s", card)
 	if m.hasContact() || m.hasPlasticity() || m.hasHyperelastic() {
 		d.line("0.1, 1.0")
 	}
 }
 
-// writeCoupledProcedure emits the coupled temperature-displacement procedure card: steady
-// state, or transient with the time-increment data line when a TransientStep is set.
-func writeCoupledProcedure(d *deckBuf, ts *TransientStep) {
-	if ts == nil {
-		d.line("*COUPLED TEMPERATURE-DISPLACEMENT, STEADY STATE")
+// writeCoupledProcedure emits the coupled or uncoupled temperature-displacement procedure card (#70).
+func writeCoupledProcedure(d *deckBuf, m *AnalysisModel) {
+	base := "*COUPLED TEMPERATURE-DISPLACEMENT"
+	if m.UncoupledThermal {
+		base = "*UNCOUPLED TEMPERATURE-DISPLACEMENT"
+	}
+	if m.Transient == nil {
+		d.line("%s", withSolverParam(base+", STEADY STATE", m.SolverName))
 		return
 	}
-	d.line("*COUPLED TEMPERATURE-DISPLACEMENT")
-	d.line("%.10g, %.10g", ts.IncrementS, ts.TotalS)
+	card := withSolverParam(base, m.SolverName)
+	if m.DirectStep {
+		card += ", DIRECT"
+	}
+	d.line("%s", card)
+	d.line("%.13g, %.13g", m.Transient.IncrementS, m.Transient.TotalS)
 }
 
 // writeStepOutput requests the result fields the add-in reads back: nodal temperature (NT)

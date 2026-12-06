@@ -91,6 +91,11 @@ func (e *Engine) applyMaterialOrLoadEdit(controlID, value string) bool {
 		e.builderKind = ConstraintKind(strings.TrimSpace(value))
 		return true
 	}
+	if controlID == "load_type" {
+		// Selecting a global load_type releases builderKind so the matching load input
+		// (force/pressure/gravity/centrifugal/etc.) becomes visible again (#68).
+		e.builderKind = ""
+	}
 	if e.applyMaterialEdit(controlID, value) {
 		return true
 	}

@@ -86,11 +86,23 @@ func showHydroInputs(s StudySettings) bool {
 }
 
 func showGravityInput(s StudySettings) bool {
-	return showLoadTypeSelector(s) && s.BuilderKind == "" && s.LoadType == LoadGravity
+	if !showLoadTypeSelector(s) {
+		return false
+	}
+	if s.BuilderKind != "" {
+		return s.BuilderKind == KindGravity
+	}
+	return s.LoadType == LoadGravity
 }
 
 func showRotationInput(s StudySettings) bool {
-	return showLoadTypeSelector(s) && s.BuilderKind == "" && s.LoadType == LoadCentrifugal
+	if !showLoadTypeSelector(s) {
+		return false
+	}
+	if s.BuilderKind != "" {
+		return s.BuilderKind == KindCentrifugal
+	}
+	return s.LoadType == LoadCentrifugal
 }
 
 func showDisplacementInput(s StudySettings) bool {

@@ -94,11 +94,14 @@ const (
 	// EMCurrent injects a current density on the loaded face(s) (*DFLUX) and grounds the
 	// first face: the Neumann problem, where the potential scales with 1/conductivity.
 	EMCurrent EMDrive = "current"
+	// EMElectrostatic solves dielectric electrostatics (div(eps*grad(V)) = -rho_v) with
+	// *CONDUCTIVITY = eps_0 * eps_r (#69).
+	EMElectrostatic EMDrive = "electrostatic"
 )
 
 // emDriveOptions lists the panel dropdown choices in display order.
 func emDriveOptions() []string {
-	return []string{string(EMVoltage), string(EMCurrent)}
+	return []string{string(EMVoltage), string(EMCurrent), string(EMElectrostatic)}
 }
 
 // HeatDrive selects how the loaded faces of a heat-transfer study exchange heat.

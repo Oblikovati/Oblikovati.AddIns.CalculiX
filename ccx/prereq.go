@@ -153,8 +153,8 @@ func hasFilm(m *AnalysisModel) bool {
 // signalled by the presence of surface fluxes).
 func checkElectrostaticPrerequisites(m *AnalysisModel) error {
 	for _, mat := range m.distinctMaterials() {
-		if mat.ElectricalSigma <= 0 {
-			return fmt.Errorf("material %q: an electrostatic study needs a positive electrical conductivity", mat.Name)
+		if !m.Electrostatic && mat.ElectricalSigma <= 0 {
+			return fmt.Errorf("material %q: an electric-conduction study needs a positive electrical conductivity", mat.Name)
 		}
 	}
 	if !hasTemperatureBC(m) {
@@ -164,6 +164,9 @@ func checkElectrostaticPrerequisites(m *AnalysisModel) error {
 		if !hasHeatSource(m) {
 			return errors.New("no current — set a non-zero current density on the loaded face(s)")
 		}
+		return nil
+	}
+	if len(m.ConcentratedFlux) > 0 || (m.BodyHeat != nil && m.BodyHeat.Rate != 0) {
 		return nil
 	}
 	if !hasPotentialDifference(m) {

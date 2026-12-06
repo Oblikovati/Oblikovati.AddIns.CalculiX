@@ -124,11 +124,15 @@ func faceNodes(groups *FaceGroups, keys []string) []int {
 }
 
 func applyElectrostaticBCs(m *AnalysisModel, settings StudySettings, groups *FaceGroups, faces []string) {
-	if settings.EMDriveMode == EMCurrent {
+	switch settings.EMDriveMode {
+	case EMCurrent:
 		applyCurrentDrive(m, settings, groups, faces)
-		return
+	case EMElectrostatic:
+		m.Electrostatic = true
+		applyVoltageDrive(m, settings, groups, faces)
+	default:
+		applyVoltageDrive(m, settings, groups, faces)
 	}
-	applyVoltageDrive(m, settings, groups, faces)
 }
 
 func applyVoltageDrive(m *AnalysisModel, settings StudySettings, groups *FaceGroups, faces []string) {

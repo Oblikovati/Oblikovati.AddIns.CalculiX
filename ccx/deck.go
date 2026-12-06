@@ -41,26 +41,37 @@ func (d *deckBuf) flush() error {
 func WriteDeck(w io.Writer, m *AnalysisModel) error {
 	d := newDeckBuf(w)
 	sections := m.sections()
+	cons := constraintWriters(m)
+	writeModelData(d, m, sections, cons)
+	writeStepData(d, m, cons)
+	return d.flush()
+}
+
+func writeModelData(d *deckBuf, m *AnalysisModel, sections []MaterialSection, cons []ConstraintWriter) {
 	writeUnitsBanner(d)
 	writeMesh(d, m.Mesh, sections)
 	writeMaterials(d, m)
+	writeOrientations(d, sections)
 	writeSolidSections(d, sections)
-
-	cons := constraintWriters(m)
+	writeAmplitudes(d, m.Amplitudes)
 	for _, c := range cons {
 		c.WriteSets(d)
 	}
+	writeSectionPrintSets(d, m.SectionPrints)
 	writeTies(d, m.Ties)
 	writeContacts(d, m.Contacts)
 	writeInitialTemperature(d, m)
 	writePhysicalConstants(d, m)
+}
+
+func writeStepData(d *deckBuf, m *AnalysisModel, cons []ConstraintWriter) {
 	writeStepBegin(d, m)
 	for _, c := range cons {
 		c.WriteStep(d)
 	}
+	writeSectionPrintStep(d, m.SectionPrints)
 	writeStepOutput(d, m)
 	writeStepEnd(d)
-	return d.flush()
 }
 
 // writeUnitsBanner records the unit convention the deck is written in, so a reader (or a

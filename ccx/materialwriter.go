@@ -24,9 +24,8 @@ func writeMaterialBlock(d *deckBuf, mat MaterialProps, m *AnalysisModel) {
 		writeElastic(d, mat)
 		// *PLASTIC is only valid after isotropic *ELASTIC; never emit it after
 		// *HYPERELASTIC or orthotropic *ELASTIC, TYPE=ENGINEERING CONSTANTS (#56).
-		if m.hasPlasticity() && mat.YieldMPa > 0 && mat.Hyper == nil && mat.Ortho == nil {
-			d.line("*PLASTIC")
-			d.line("%.13g, 0.", mat.YieldMPa)
+		if m.hasPlasticity() && (mat.YieldMPa > 0 || len(mat.PlasticCurve) > 0) && mat.Hyper == nil && mat.Ortho == nil {
+			writePlastic(d, mat)
 		}
 	}
 	if m.needsDensity() {
@@ -36,7 +35,7 @@ func writeMaterialBlock(d *deckBuf, mat MaterialProps, m *AnalysisModel) {
 	if m.needsExpansion() {
 		writeExpansion(d, mat)
 	}
-	if cond, ok := conductivityForMaterial(mat, m.Analysis); ok {
+	if cond, ok := conductivityForModel(mat, m); ok {
 		d.line("*CONDUCTIVITY")
 		d.line("%.13g", cond)
 	}
@@ -44,6 +43,17 @@ func writeMaterialBlock(d *deckBuf, mat MaterialProps, m *AnalysisModel) {
 		d.line("*SPECIFIC HEAT")
 		d.line("%.13g", mat.SpecificHeat)
 	}
+}
+
+func writePlastic(d *deckBuf, mat MaterialProps) {
+	d.line("*PLASTIC")
+	if len(mat.PlasticCurve) > 0 {
+		for _, pt := range mat.PlasticCurve {
+			d.line("%.13g, %.13g", pt[0], pt[1])
+		}
+		return
+	}
+	d.line("%.13g, 0.", mat.YieldMPa)
 }
 
 func writeExpansion(d *deckBuf, mat MaterialProps) {
@@ -94,24 +104,35 @@ func needsElastic(a AnalysisType) bool {
 	return a != AnalysisHeatTransfer && a != AnalysisElectromagnetic
 }
 
-// conductivityForMaterial returns the *CONDUCTIVITY coefficient for the analyses that need
-// one: the thermal conductivity for heat transfer, the electrical conductivity for the
-// electrostatic analogy. The boolean is false for analyses that write no conductivity.
-func conductivityForMaterial(mat MaterialProps, a AnalysisType) (float64, bool) {
-	switch a {
+// conductivityForModel returns the *CONDUCTIVITY coefficient for thermal, electric
+// conduction, or dielectric electrostatics (ε₀·εᵣ in C/(V·mm), #69).
+func conductivityForModel(mat MaterialProps, m *AnalysisModel) (float64, bool) {
+	switch m.Analysis {
 	case AnalysisHeatTransfer, AnalysisCoupledThermal:
 		return mat.Conductivity, true
 	case AnalysisElectromagnetic:
+		if m.Electrostatic {
+			er := mat.RelativePermittivity
+			if er <= 0 {
+				er = 1.0
+			}
+			return vacuumPermittivityConsistent * er, true
+		}
 		return mat.ElectricalSigma, true
 	default:
 		return 0, false
 	}
 }
 
-// writeSolidSections assigns each material section to its element set — one *SOLID SECTION
-// per body (or the single Eall set of a uniform study).
+// writeSolidSections assigns each material section to its element set, attaching
+// ORIENTATION=<name> when a local *ORIENTATION is defined (#70).
 func writeSolidSections(d *deckBuf, sections []MaterialSection) {
 	for _, sec := range sections {
+		if sec.Orientation != nil && sec.Orientation.Name != "" {
+			d.line("*SOLID SECTION, ELSET=%s, MATERIAL=%s, ORIENTATION=%s",
+				sec.ElsetName, sec.Material.Name, sec.Orientation.Name)
+			continue
+		}
 		d.line("*SOLID SECTION, ELSET=%s, MATERIAL=%s", sec.ElsetName, sec.Material.Name)
 	}
 }
