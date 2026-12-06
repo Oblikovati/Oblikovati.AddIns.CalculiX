@@ -26,22 +26,41 @@ func checkPrerequisites(m *AnalysisModel) error {
 	if err := checkMaterial(m); err != nil {
 		return err
 	}
-	if !hasSupportNodes(m) {
+	if !modal(m.Analysis) && !hasSupportNodes(m) {
 		return errors.New("the support face resolved to no mesh nodes — pick a face of the part")
 	}
 	if !modal(m.Analysis) && !hasLoad(m) {
 		return errors.New("no load applied — set a non-zero force, pressure, gravity, or temperature change")
 	}
+	return checkEmptyConstraints(m)
+}
+
+func checkEmptyConstraints(m *AnalysisModel) error {
+	for _, f := range m.Fixed {
+		if len(f.Nodes) == 0 {
+			return fmt.Errorf("fixed support %q resolved to no mesh nodes", f.Name)
+		}
+	}
+	for _, f := range m.Forces {
+		if len(f.Nodes) == 0 && len(f.NodeWeights) == 0 {
+			return fmt.Errorf("force load %q resolved to no mesh nodes", f.Name)
+		}
+	}
+	for _, p := range m.Pressures {
+		if len(p.Faces) == 0 {
+			return fmt.Errorf("pressure load %q resolved to no mesh faces", p.Name)
+		}
+	}
 	return nil
 }
 
 // checkCoupledPrerequisites validates a coupled temperature-displacement model: it needs
-// elastic constants, a positive thermal expansion and conductivity, a mechanical support, a
-// prescribed-temperature face, and a temperature difference to drive expansion (plus a
-// positive specific heat when transient).
+// elastic constants, positive thermal expansion and conductivity, a mechanical support, a
+// prescribed-temperature face, and a thermal drive (temperature gradient, heat flux, film,
+// radiation, or body heat), plus positive density and specific heat when transient (#63).
 func checkCoupledPrerequisites(m *AnalysisModel) error {
 	for _, mat := range m.distinctMaterials() {
-		if err := checkMaterialProps(mat, false, true); err != nil {
+		if err := checkMaterialProps(mat, m.needsDensity(), true); err != nil {
 			return err
 		}
 		if mat.Conductivity <= 0 {
@@ -57,10 +76,15 @@ func checkCoupledPrerequisites(m *AnalysisModel) error {
 	if !hasTemperatureBC(m) {
 		return errors.New("the temperature face resolved to no mesh nodes — pick a face of the part")
 	}
-	if !hasTemperatureGradient(m) {
+	if !hasCoupledThermalDrive(m) {
 		return errors.New("no temperature difference — set a non-zero temperature change ΔT between the faces")
 	}
 	return nil
+}
+
+func hasCoupledThermalDrive(m *AnalysisModel) bool {
+	return hasTemperatureGradient(m) || hasHeatSource(m) || hasFilm(m) || hasRadiation(m) ||
+		(m.BodyHeat != nil && m.BodyHeat.Rate != 0)
 }
 
 // hasTemperatureGradient reports whether the prescribed temperatures differ (a uniform field
@@ -189,40 +213,79 @@ func hasHeatSource(m *AnalysisModel) bool {
 	return false
 }
 
-// checkMaterial validates the elastic constants and the extra properties a body/thermal
-// load requires, for every material in the model (a multi-body part has one per body).
+// checkMaterial validates the elastic constants and the extra properties a body/modal/thermal
+// load requires, for every material in the model (a multi-body part has one per body, #63).
 func checkMaterial(m *AnalysisModel) error {
-	bodyLoad := m.Gravity != nil || m.Centrifugal != nil
+	needDensity := m.needsDensity()
 	for _, mat := range m.distinctMaterials() {
-		if err := checkMaterialProps(mat, bodyLoad, m.Thermal != nil); err != nil {
+		if err := checkMaterialProps(mat, needDensity, m.Thermal != nil); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// checkMaterialProps validates one material's elastic constants plus the density/expansion a
-// body load (gravity, centrifugal) or thermal study needs.
-func checkMaterialProps(mat MaterialProps, bodyLoad, thermal bool) error {
+// checkMaterialProps validates one material's elastic constants (isotropic, orthotropic,
+// temperature-table, or hyperelastic) plus density/expansion when required (#63).
+func checkMaterialProps(mat MaterialProps, needDensity, thermal bool) error {
+	if err := checkElasticProps(mat); err != nil {
+		return err
+	}
+	if needDensity && mat.DensityTonneMM3 <= 0 {
+		return fmt.Errorf("material %q: a body load, modal, or transient study needs a positive material density", mat.Name)
+	}
+	if thermal && mat.ExpansionPerK <= 0 && !hasOrthoExpansion(mat.Ortho) {
+		return fmt.Errorf("material %q: a thermal study needs a positive thermal expansion coefficient", mat.Name)
+	}
+	return nil
+}
+
+func checkElasticProps(mat MaterialProps) error {
 	if h := mat.Hyper; h != nil {
 		if h.C10 <= 0 || h.D1 <= 0 {
 			return fmt.Errorf("material %q: a Neo-Hookean material needs a positive C10 and D1 (got C10=%.3g, D1=%.3g)", mat.Name, h.C10, h.D1)
 		}
 		return nil
 	}
-	if mat.YoungMPa <= 0 {
-		return fmt.Errorf("material %q: set a positive Young's modulus", mat.Name)
+	if o := mat.Ortho; o != nil {
+		return checkOrthoProps(mat.Name, o)
 	}
-	if mat.Poisson <= -1 || mat.Poisson >= 0.5 {
-		return fmt.Errorf("material %q: the Poisson's ratio %.3g is outside the valid range (-1, 0.5)", mat.Name, mat.Poisson)
+	if len(mat.ElasticTable) > 0 {
+		return checkElasticTable(mat.Name, mat.ElasticTable)
 	}
-	if bodyLoad && mat.DensityTonneMM3 <= 0 {
-		return fmt.Errorf("material %q: a body load (gravity/centrifugal) needs a positive material density", mat.Name)
-	}
-	if thermal && mat.ExpansionPerK <= 0 {
-		return fmt.Errorf("material %q: a thermal study needs a positive thermal expansion coefficient", mat.Name)
+	return checkIsotropicProps(mat.Name, mat.YoungMPa, mat.Poisson)
+}
+
+func checkOrthoProps(name string, o *OrthoElastic) error {
+	for _, v := range []float64{o.E1MPa, o.E2MPa, o.E3MPa, o.G12MPa, o.G13MPa, o.G23MPa} {
+		if v <= 0 {
+			return fmt.Errorf("material %q: orthotropic material needs positive E1..E3 and G12..G23 moduli", name)
+		}
 	}
 	return nil
+}
+
+func checkElasticTable(name string, tbl []ElasticTempPoint) error {
+	for _, p := range tbl {
+		if err := checkIsotropicProps(name, p.YoungMPa, p.Poisson); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkIsotropicProps(name string, young, poisson float64) error {
+	if young <= 0 {
+		return fmt.Errorf("material %q: set a positive Young's modulus", name)
+	}
+	if poisson <= -1 || poisson >= 0.5 {
+		return fmt.Errorf("material %q: the Poisson's ratio %.3g is outside the valid range (-1, 0.5)", name, poisson)
+	}
+	return nil
+}
+
+func hasOrthoExpansion(o *OrthoElastic) bool {
+	return o != nil && (o.Alpha1 > 0 || o.Alpha2 > 0 || o.Alpha3 > 0)
 }
 
 // modal reports whether the analysis is a free eigenvalue problem (no applied load).
@@ -230,8 +293,8 @@ func modal(a AnalysisType) bool {
 	return a == AnalysisFrequency
 }
 
-// hasSupportNodes reports whether the model is held against rigid-body motion: a fixed clamp
-// or a grounded elastic (spring) foundation on some nodes both count as a support.
+// hasSupportNodes reports whether the model is held against rigid-body motion: fixed clamps,
+// rollers/symmetry, grounded elastic springs, or prescribed displacements (#63).
 func hasSupportNodes(m *AnalysisModel) bool {
 	for _, f := range m.Fixed {
 		if len(f.Nodes) > 0 {
@@ -239,7 +302,12 @@ func hasSupportNodes(m *AnalysisModel) bool {
 		}
 	}
 	for _, s := range m.Springs {
-		if len(s.Nodes) > 0 && s.StiffnessTotal > 0 {
+		if (len(s.Nodes) > 0 || len(s.NodeWeights) > 0) && s.StiffnessTotal > 0 {
+			return true
+		}
+	}
+	for _, d := range m.Displacements {
+		if len(d.Nodes) > 0 {
 			return true
 		}
 	}

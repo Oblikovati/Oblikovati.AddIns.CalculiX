@@ -15,16 +15,43 @@ type springWriter struct{ c *SpringSupport }
 var springDOFs = [3]int{1, 2, 3}
 
 func (s springWriter) WriteSets(d *deckBuf) {
+	dofs := s.c.DOFs
+	if len(dofs) == 0 {
+		dofs = springDOFs[:]
+	}
+	if len(s.c.NodeWeights) > 0 {
+		s.writeWeightedSprings(d, dofs)
+		return
+	}
 	if len(s.c.Nodes) == 0 {
 		return
 	}
 	perNode := s.c.StiffnessTotal / float64(len(s.c.Nodes))
-	for axis, dof := range springDOFs {
+	for axis, dof := range dofs {
 		elset := s.elsetName(dof)
 		writeSpringElements(d, elset, s.c.Nodes, s.c.FirstElem+axis*len(s.c.Nodes))
 		d.line("*SPRING, ELSET=%s", elset)
 		d.line("%d", dof)
-		d.line("%.10g", perNode)
+		d.line("%.13g", perNode)
+	}
+}
+
+func (s springWriter) writeWeightedSprings(d *deckBuf, dofs []int) {
+	elemID := s.c.FirstElem
+	for _, dof := range dofs {
+		for _, n := range sortedWeightKeys(s.c.NodeWeights) {
+			w := s.c.NodeWeights[n]
+			if w <= 0 {
+				continue
+			}
+			elset := s.elsetName(dof) + "_" + strconv.Itoa(n)
+			d.line("*ELEMENT, TYPE=SPRING1, ELSET=%s", elset)
+			d.line("%d, %d", elemID, n)
+			d.line("*SPRING, ELSET=%s", elset)
+			d.line("%d", dof)
+			d.line("%.13g", s.c.StiffnessTotal*w)
+			elemID++
+		}
 	}
 }
 

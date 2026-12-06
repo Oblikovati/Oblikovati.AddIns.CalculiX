@@ -19,6 +19,11 @@ func objectForKind(kind ConstraintKind, faces []string, s StudySettings) femmode
 		o.GradientMPa, o.SurfaceZ = s.HydroGradientMPaMM, s.HydroSurfaceZ
 	case KindDisplacement:
 		o.DOF, o.Value = 3, s.DisplacementMM
+	case KindGravity:
+		o.Accel, o.Dir = s.GravityG*standardGravityMMs2, [3]float64{0, 0, -1}
+	case KindCentrifugal:
+		o.Omega2 = s.RotationRadS * s.RotationRadS
+		o.AxisPoint, o.AxisDir = [3]float64{0, 0, 0}, [3]float64{0, 0, 1}
 	}
 	return o
 }
@@ -26,6 +31,17 @@ func objectForKind(kind ConstraintKind, faces []string, s StudySettings) femmode
 // constraintSpecFor maps a pure ConstraintObject back to the ccx ConstraintSpec that binds faces
 // and writes the AnalysisModel — the one place neutral Kind → typed spec happens (ADR-1).
 func constraintSpecFor(o femmodel.ConstraintObject) ConstraintSpec {
+	switch ConstraintKind(o.Kind) {
+	case KindGravity:
+		return GravitySpec{Accel: o.Accel, Dir: o.Dir}
+	case KindCentrifugal:
+		return CentrifugalSpec{Omega2: o.Omega2, AxisPoint: o.AxisPoint, AxisDir: o.AxisDir}
+	default:
+		return faceConstraintSpecFor(o)
+	}
+}
+
+func faceConstraintSpecFor(o femmodel.ConstraintObject) ConstraintSpec {
 	name, faces := o.Name(), o.Faces
 	switch ConstraintKind(o.Kind) {
 	case KindRoller:

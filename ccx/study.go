@@ -195,11 +195,33 @@ func (e *Engine) selectedFaces(settings StudySettings) ([]string, error) {
 	if len(faces) == 0 {
 		faces = e.scopedFaceCopy()
 	}
+	// Merge face reference keys from explicit ConstraintSpecs so FaceGroups binds every
+	// constraint's faces even when the user cleared live viewport selection (#62).
+	if explicit := constraintFaces(settings.Constraints); len(explicit) > 0 {
+		return mergeUniqueStrings(faces, explicit), nil
+	}
+	if len(settings.Constraints) > 0 {
+		return faces, nil
+	}
 	if min := facesNeeded(settings); len(faces) < min {
 		return nil, fmt.Errorf("select at least %d face(s) — the first is fixed%s (selected %d faces of %d entities)",
 			min, loadHint(settings.LoadType), len(faces), len(sel.Refs))
 	}
 	return faces, nil
+}
+
+func mergeUniqueStrings(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, list := range [][]string{a, b} {
+		for _, s := range list {
+			if s != "" && !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	return out
 }
 
 func facesNeeded(s StudySettings) int {

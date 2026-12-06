@@ -109,13 +109,25 @@ type ThermalLoad struct {
 	DeltaK float64 // temperature change from the stress-free state (K)
 }
 
+// CoordTransform defines a CalculiX *TRANSFORM local coordinate system on a node set:
+// TYPE=R uses PointA as local X and PointB in the local XY plane; TYPE=C uses PointA→PointB
+// as the cylindrical axis (#61).
+type CoordTransform struct {
+	Type   string     // "R" (rectangular) or "C" (cylindrical)
+	PointA [3]float64 // local X axis (R) or axis point A (C)
+	PointB [3]float64 // vector in local XY plane (R) or axis point B (C)
+}
+
 // FixedConstraint pins a node set against translation. DOFLow..DOFHigh are CalculiX
-// degree-of-freedom indices (1..3 for the translations of a solid C3D element).
+// degree-of-freedom indices (1..3 for the translations of a solid C3D element). When
+// Transform is non-nil, *TRANSFORM is emitted on the node set so DOFLow..DOFHigh act in
+// the local coordinate system (#61).
 type FixedConstraint struct {
-	Name    string // node-set name
-	Nodes   []int  // node ids
-	DOFLow  int    // first constrained DOF (1)
-	DOFHigh int    // last constrained DOF (3 for a solid)
+	Name      string          // node-set name
+	Nodes     []int           // node ids
+	DOFLow    int             // first constrained DOF (1)
+	DOFHigh   int             // last constrained DOF (3 for a solid)
+	Transform *CoordTransform // optional local coordinate transform (*TRANSFORM)
 }
 
 // SpringSupport rests a support face on a grounded elastic foundation: every node of the face is
@@ -126,8 +138,10 @@ type FixedConstraint struct {
 type SpringSupport struct {
 	Name           string
 	Nodes          []int
-	StiffnessTotal float64 // total support stiffness (N/mm) in each global direction
-	FirstElem      int     // first free element id for the generated SPRING1 elements
+	NodeWeights    map[int]float64 // optional normalized tributary weights (sum = 1); nil ⇒ uniform (#60)
+	DOFs           []int           // constrained global DOFs (default [1,2,3])
+	StiffnessTotal float64         // total support stiffness (N/mm) in each constrained direction
+	FirstElem      int             // first free element id for the generated SPRING1 elements
 }
 
 // DisplacementBC enforces a prescribed displacement on a node set: a non-zero *BOUNDARY on a
@@ -142,10 +156,11 @@ type DisplacementBC struct {
 // ForceLoad applies a total force along Dir, distributed equally as nodal loads over its
 // node set (the standard CalculiX *CLOAD idiom for a face load on solid elements).
 type ForceLoad struct {
-	Name   string     // label (diagnostic)
-	Nodes  []int      // node ids the load is spread over
-	Dir    [3]float64 // unit direction
-	TotalN float64    // total force magnitude (N)
+	Name        string          // label (diagnostic)
+	Nodes       []int           // node ids the load is spread over
+	NodeWeights map[int]float64 // optional normalized tributary/shape weights (sum = 1); nil ⇒ uniform (#60)
+	Dir         [3]float64      // direction (normalized by forceWriter)
+	TotalN      float64         // total force magnitude (N)
 }
 
 // PressureLoad applies pressure (MPa) normal to a set of element-faces via a *DLOAD Pn card.

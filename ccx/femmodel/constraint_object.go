@@ -16,8 +16,12 @@ type ConstraintObject struct {
 	MPa            float64    // pressure
 	GradientMPa    float64    // hydrostatic γ
 	SurfaceZ       float64    // hydrostatic free-surface height
-	DOF            int        // displacement DOF
+	DOF            int        // displacement DOF (1..3)
 	Value          float64    // displacement magnitude
+	Accel          float64    // gravity acceleration magnitude (mm/s²) (#62)
+	Omega2         float64    // centrifugal angular velocity squared ((rad/s)²) (#62)
+	AxisPoint      [3]float64 // centrifugal rotation axis point (mm) (#62)
+	AxisDir        [3]float64 // centrifugal rotation axis direction (#62)
 }
 
 func (o ConstraintObject) ObjectID() string   { return o.id }

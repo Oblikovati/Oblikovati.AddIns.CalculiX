@@ -48,7 +48,7 @@ func applyInterfaces(m *AnalysisModel, settings StudySettings, mesh *TetMesh) {
 		m.Ties = detectTies(mesh)
 		return
 	}
-	m.Contacts = detectContacts(mesh, settings.FrictionMu, contactStiffnessFactor*m.maxYoungMPa())
+	m.Contacts = detectContacts(mesh, settings.FrictionMu, contactPenaltyStiffness(m, mesh))
 }
 
 // buildSections groups merged mesh elements by source body into per-body material sections.
@@ -73,15 +73,20 @@ func buildSections(mesh *TetMesh, materials []MaterialProps) []MaterialSection {
 }
 
 func applyCoupledThermal(m *AnalysisModel, settings StudySettings, groups *FaceGroups, faces []string) {
-	m.Fixed = []FixedConstraint{{Name: "FIX", Nodes: groups.Nodes[faces[0]], DOFLow: 1, DOFHigh: 3}}
-	hot := faceNodes(groups, faces[1:])
+	cold := groups.Nodes[faces[0]]
+	m.Fixed = []FixedConstraint{{Name: "FIX", Nodes: cold, DOFLow: 1, DOFHigh: 3}}
+	hot := subtractInts(dedupeInts(faceNodes(groups, faces[1:])), cold)
 	m.Temperatures = []TemperatureBC{
-		{Name: "TCOLD", Nodes: groups.Nodes[faces[0]], TempK: settings.ColdTempK},
-		{Name: "THOT", Nodes: dedupeInts(hot), TempK: settings.ColdTempK + settings.DeltaK},
+		{Name: "TCOLD", Nodes: cold, TempK: settings.ColdTempK},
+		{Name: "THOT", Nodes: hot, TempK: settings.ColdTempK + settings.DeltaK},
 	}
 	m.InitialTempK = settings.ColdTempK
 	if settings.TransientTimeS > 0 {
 		m.Transient = &TransientStep{IncrementS: settings.TransientTimeS / 10, TotalS: settings.TransientTimeS}
+	}
+	// Resolve any explicit mechanical constraints alongside the coupled thermal BCs (#62).
+	if len(settings.Constraints) > 0 {
+		resolveSpecs(settings.Constraints, &ResolveContext{Model: m, Mesh: m.Mesh, Groups: groups})
 	}
 }
 
@@ -127,10 +132,11 @@ func applyElectrostaticBCs(m *AnalysisModel, settings StudySettings, groups *Fac
 }
 
 func applyVoltageDrive(m *AnalysisModel, settings StudySettings, groups *FaceGroups, faces []string) {
-	ground := faceNodes(groups, faces[1:])
+	high := groups.Nodes[faces[0]]
+	ground := subtractInts(dedupeInts(faceNodes(groups, faces[1:])), high)
 	m.Temperatures = []TemperatureBC{
-		{Name: "VHIGH", Nodes: groups.Nodes[faces[0]], TempK: settings.VoltageV},
-		{Name: "VGND", Nodes: dedupeInts(ground), TempK: 0},
+		{Name: "VHIGH", Nodes: high, TempK: settings.VoltageV},
+		{Name: "VGND", Nodes: ground, TempK: 0},
 	}
 }
 
@@ -164,6 +170,25 @@ func dedupeInts(ids []int) []int {
 	for _, id := range ids {
 		if !seen[id] {
 			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// subtractInts removes any id present in exclude from ids, preventing overlapping *BOUNDARY
+// cards on shared edges between adjacent Dirichlet faces (#62).
+func subtractInts(ids, exclude []int) []int {
+	if len(exclude) == 0 {
+		return ids
+	}
+	drop := make(map[int]bool, len(exclude))
+	for _, id := range exclude {
+		drop[id] = true
+	}
+	out := make([]int, 0, len(ids))
+	for _, id := range ids {
+		if !drop[id] {
 			out = append(out, id)
 		}
 	}

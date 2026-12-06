@@ -26,10 +26,17 @@ type ElasticSupportSpec struct {
 func (ElasticSupportSpec) Kind() ConstraintKind { return KindElasticSupport }
 
 func (s ElasticSupportSpec) Resolve(rc *ResolveContext) {
+	nodes := groupNodes(rc.Groups, s.Faces)
+	weights := faceNodeWeights(rc.Mesh, groupElemFaces(rc.Groups, s.Faces))
+	count := len(nodes)
+	if len(weights) > 0 {
+		count = len(weights)
+	}
 	rc.Model.Springs = append(rc.Model.Springs, SpringSupport{
 		Name:           s.Name,
-		Nodes:          groupNodes(rc.Groups, s.Faces),
+		Nodes:          nodes,
+		NodeWeights:    weights,
 		StiffnessTotal: s.StiffnessTotal,
-		FirstElem:      maxElementID(rc.Mesh) + 1,
+		FirstElem:      rc.allocElemIDs(3 * count),
 	})
 }
